@@ -147,9 +147,6 @@ impl PtyRegistry {
         rows: u16,
     ) -> Result<DesktopPtyCreated, String> {
         let resolved_cwd = resolve_pty_cwd(requested_cwd.as_deref());
-        let clamped_cols = cols.clamp(20, 400);
-        let clamped_rows = rows.clamp(5, 200);
-
         {
             let mut map = self
                 .sessions
@@ -177,10 +174,13 @@ impl PtyRegistry {
 
         #[cfg(unix)]
         {
+            let clamped_cols = cols.clamp(20, 400);
+            let clamped_rows = rows.clamp(5, 200);
             self.open_unix(app, id, resolved_cwd, clamped_cols, clamped_rows)
         }
         #[cfg(not(unix))]
         {
+            let _ = (cols, rows);
             self.open_fallback(app, id, resolved_cwd)
         }
     }
@@ -205,7 +205,8 @@ impl PtyRegistry {
 
         let mut master_fd: libc::c_int = -1;
         let mut slave_fd: libc::c_int = -1;
-        let ws = libc::winsize {
+        #[allow(unused_mut)]
+        let mut ws = libc::winsize {
             ws_row: rows,
             ws_col: cols,
             ws_xpixel: 0,
@@ -213,12 +214,29 @@ impl PtyRegistry {
         };
 
         let rc = unsafe {
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd"
+            ))]
+            let winp = &mut ws as *mut libc::winsize;
+            #[cfg(not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd"
+            )))]
+            let winp = &ws as *const libc::winsize;
+
             libc::openpty(
                 &mut master_fd,
                 &mut slave_fd,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &ws,
+                winp,
             )
         };
         if rc != 0 || master_fd < 0 || slave_fd < 0 {
@@ -364,11 +382,17 @@ impl PtyRegistry {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "powershell".to_string());
 
-        let mut child = Command::new(&shell_path)
-            .current_dir(&cwd)
+        let mut cmd = Command::new(&shell_path);
+        cmd.current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed spawning {shell_path}: {e}"))?;
 
@@ -377,7 +401,7 @@ impl PtyRegistry {
             .stdin
             .take()
             .ok_or_else(|| "Missing child stdin".to_string())?;
-        let writer: File = stdin.into();
+        let writer: File = std::os::windows::io::OwnedHandle::from(stdin).into();
         let mut stdout = child
             .stdout
             .take()
