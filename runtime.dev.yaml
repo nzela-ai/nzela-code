@@ -1,0 +1,47 @@
+server:
+  host: 127.0.0.1
+  port: 18920
+  public_base_url: http://127.0.0.1:18920
+  cors_origins:
+    - http://localhost:5173
+    - http://127.0.0.1:5173
+    - http://localhost:4173
+    - http://127.0.0.1:4173
+    - tauri://localhost
+    - http://tauri.localhost
+    - https://tauri.localhost
+
+public_api:
+  enabled: true
+
+sessions:
+  root: "${TIDE_PROJECT_ROOT}/.tide-data/sessions"
+  fsync: false
+
+database:
+  driver: sqlite
+  dsn: "${TIDE_PROJECT_ROOT}/.tide-data/runtime.db"
+
+apps:
+  root: "${TIDE_PROJECT_ROOT}/.tide-data/apps"
+  env:
+    all: true
+  install:
+    - "${TIDE_PROJECT_ROOT}/agents/tidecode"
+
+background:
+  manage: false
+
+voice:
+  manage: false
+
+workers:
+  embeddings:
+    disabled: true
+
+auth:
+  enabled: false
+
+logging:
+  level: info
+  format: text

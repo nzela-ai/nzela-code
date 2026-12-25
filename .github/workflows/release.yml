@@ -1,0 +1,451 @@
+name: Build and Release Nzela Code
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.1.1)'
+        required: true
+        default: '0.1.1'
+      tidert_ref:
+        description: 'Git branch or tag of tidert/tidert for bundled tided'
+        required: true
+        default: 'feat/bash-complex-commands'
+      publish_vps:
+        description: 'Upload installers and latest.json to code.nzela.dev'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nzela-code-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      tidert_ref: ${{ steps.meta.outputs.tidert_ref }}
+      publish_vps: ${{ steps.meta.outputs.publish_vps }}
+    steps:
+      - id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_TIDERT_REF: ${{ github.event.inputs.tidert_ref }}
+          INPUT_PUBLISH_VPS: ${{ github.event.inputs.publish_vps }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            ver="${INPUT_VERSION#v}"
+            tidert_ref="${INPUT_TIDERT_REF:-feat/bash-complex-commands}"
+            publish_vps="${INPUT_PUBLISH_VPS:-true}"
+          else
+            ver="${REF_NAME#v}"
+            tidert_ref="feat/bash-complex-commands"
+            publish_vps="true"
+          fi
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid semantic version: $ver"
+            exit 1
+          fi
+          {
+            echo "version=$ver"
+            echo "tag=v$ver"
+            echo "tidert_ref=$tidert_ref"
+            echo "publish_vps=$publish_vps"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.label }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64
+            runner: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            goos: linux
+            goarch: amd64
+            ext: ''
+          - label: windows-x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            goos: windows
+            goarch: amd64
+            ext: '.exe'
+          - label: macos-arm64
+            runner: macos-15
+            rust_target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
+            ext: ''
+          - label: macos-x64
+            runner: macos-15
+            rust_target: x86_64-apple-darwin
+            goos: darwin
+            goarch: amd64
+            ext: ''
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout Nzela Code
+        uses: actions/checkout@v4
+
+      - name: Linux desktop build dependencies
+        if: matrix.goos == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            libssl-dev \
+            xdg-utils \
+            file
+
+      - name: Ensure MinGW-w64 GCC for CGO on Windows
+        if: matrix.goos == 'windows'
+        shell: bash
+        run: |
+          if [[ -d "/c/msys64/mingw64/bin" ]]; then
+            echo "C:\\msys64\\mingw64\\bin" >> "$GITHUB_PATH"
+          elif ! command -v gcc >/dev/null 2>&1; then
+            choco install mingw -y --no-progress
+          fi
+
+      - name: Checkout TideRT source for bundled tided
+        shell: bash
+        env:
+          TIDERT_REF: ${{ needs.version.outputs.tidert_ref }}
+        run: |
+          set -euo pipefail
+          if git clone --depth 1 --branch "$TIDERT_REF" https://github.com/tidert/tidert.git _tidert 2>/dev/null; then
+            echo "Checked out tidert@$TIDERT_REF"
+          else
+            echo "Branch $TIDERT_REF not found on tidert/tidert, falling back to main"
+            git clone --depth 1 --branch main https://github.com/tidert/tidert.git _tidert
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: _tidert/runtime/go.mod
+          cache: false
+
+      - name: Build bundled nzela-tided sidecar
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          EXT: ${{ matrix.ext }}
+          VERSION: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rm -f src-tauri/binaries/*
+          mkdir -p src-tauri/binaries
+          if [[ "$GOOS" == "windows" ]]; then
+            export PATH="/c/ProgramData/mingw64/mingw64/bin:/c/msys64/mingw64/bin:/c/msys64/ucrt64/bin:$PATH"
+          fi
+          raw_dest="$PWD/src-tauri/binaries/nzela-tided-${RUST_TARGET}${EXT}"
+          if command -v cygpath >/dev/null 2>&1; then
+            dest="$(cygpath -w "$raw_dest")"
+          else
+            dest="$raw_dest"
+          fi
+          if [[ "$GOOS" == "darwin" && "$GOARCH" == "amd64" ]]; then
+            export CC="clang -arch x86_64"
+            export CXX="clang++ -arch x86_64"
+          fi
+          ldflags="-s -w -X github.com/tidert/tidert/runtime/internal/platform/version.Version=${VERSION}"
+          if [[ -f "_tidert/runtime/cmd/tided/go.mod" ]]; then
+            CGO_ENABLED=1 go build -C "_tidert/runtime/cmd/tided" -trimpath -tags treesitter -ldflags "$ldflags" -o "$dest" .
+          else
+            CGO_ENABLED=1 go build -C "_tidert/runtime" -trimpath -tags treesitter -ldflags "$ldflags" -o "$dest" ./cmd/tided
+          fi
+          ls -lh "$raw_dest"
+          rm -rf _tidert
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Sync release version into manifests
+        shell: bash
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          bun -e '
+            import fs from "node:fs";
+            const ver = process.env.VER;
+            for (const jf of ["package.json", "src-tauri/tauri.conf.json"]) {
+              const data = JSON.parse(fs.readFileSync(jf, "utf8"));
+              data.version = ver;
+              fs.writeFileSync(jf, JSON.stringify(data, null, 2) + "\n");
+            }
+            const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8")
+              .replace(/^version\s*=\s*"[^"]+"/m, `version = "${ver}"`);
+            fs.writeFileSync("src-tauri/Cargo.toml", cargo);
+          '
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+          key: ${{ matrix.label }}
+
+      - name: Build Tauri desktop bundles and signed updater artifacts
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+          NO_STRIP: 'true'
+        run: |
+          set -euo pipefail
+          bunx tauri build --target ${{ matrix.rust_target }}
+
+      - name: Collect normalized release artifacts
+        shell: bash
+        env:
+          VER: ${{ needs.version.outputs.version }}
+          LABEL: ${{ matrix.label }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          out="out_artifacts"
+          mkdir -p "$out"
+          bdir="src-tauri/target/${RUST_TARGET}/release/bundle"
+
+          if [[ "$LABEL" == "linux-x64" ]]; then
+            deb_src="$(find "$bdir/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
+            cp "$deb_src" "$out/nzela-code_${VER}_amd64.deb"
+
+            appimg_src="$(find "$bdir/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+            if [[ -n "$appimg_src" && -f "$appimg_src" ]]; then
+              cp "$appimg_src" "$out/nzela-code_${VER}_amd64.AppImage"
+              if [[ -f "${appimg_src}.sig" ]]; then
+                cp "${appimg_src}.sig" "$out/nzela-code_${VER}_amd64.AppImage.sig"
+              fi
+            fi
+
+            stage_dir="$(mktemp -d)/nzela-code-${VER}"
+            mkdir -p "$stage_dir"
+            cp "src-tauri/target/${RUST_TARGET}/release/nzela-code" "$stage_dir/nzela-code"
+            cp "src-tauri/binaries/nzela-tided-${RUST_TARGET}" "$stage_dir/tided"
+            cp "src-tauri/icons/128x128.png" "$stage_dir/nzela-code.png"
+            chmod +x "$stage_dir/nzela-code" "$stage_dir/tided"
+            tar -C "$(dirname "$stage_dir")" -czf "$out/nzela-code_${VER}_linux_amd64.tar.gz" "$(basename "$stage_dir")"
+          fi
+
+          if [[ "$LABEL" == "windows-x64" ]]; then
+            exe_src="$(find "$bdir/nsis" -maxdepth 1 -name '*-setup.exe' | head -n 1 || true)"
+            if [[ -n "$exe_src" && -f "$exe_src" ]]; then
+              cp "$exe_src" "$out/nzela-code_${VER}_windows_x64-setup.exe"
+              if [[ -f "${exe_src}.sig" ]]; then
+                cp "${exe_src}.sig" "$out/nzela-code_${VER}_windows_x64-setup.exe.sig"
+              fi
+            fi
+            msi_src="$(find "$bdir/msi" -maxdepth 1 -name '*.msi' | head -n 1 || true)"
+            if [[ -n "$msi_src" && -f "$msi_src" ]]; then
+              cp "$msi_src" "$out/nzela-code_${VER}_windows_x64.msi"
+              if [[ -f "${msi_src}.sig" ]]; then
+                cp "${msi_src}.sig" "$out/nzela-code_${VER}_windows_x64.msi.sig"
+              fi
+            fi
+          fi
+
+          if [[ "$LABEL" == "macos-arm64" || "$LABEL" == "macos-x64" ]]; then
+            arch_tag="aarch64"
+            [[ "$LABEL" == "macos-x64" ]] && arch_tag="x64"
+            dmg_src="$(find "$bdir/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+            if [[ -n "$dmg_src" && -f "$dmg_src" ]]; then
+              cp "$dmg_src" "$out/nzela-code_${VER}_macos_${arch_tag}.dmg"
+            fi
+            apptar_src="$(find "$bdir/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
+            if [[ -n "$apptar_src" && -f "$apptar_src" ]]; then
+              cp "$apptar_src" "$out/nzela-code_${VER}_macos_${arch_tag}.app.tar.gz"
+              if [[ -f "${apptar_src}.sig" ]]; then
+                cp "${apptar_src}.sig" "$out/nzela-code_${VER}_macos_${arch_tag}.app.tar.gz.sig"
+              fi
+            fi
+          fi
+
+          ls -lh "$out"
+
+      - name: Upload built artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.label }}
+          path: out_artifacts/*
+          retention-days: 5
+
+  publish:
+    name: Publish GitHub Release and code.nzela.dev
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all OS build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release_dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS, Tauri latest.json, and code.nzela.dev releases.json
+        shell: bash
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release_dist
+          python3 -c '
+          import datetime, glob, hashlib, json, os
+
+          ver = os.environ["VER"]
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          base_dl = "https://code.nzela.dev/downloads"
+
+          def file_info(fname, arch):
+              if not os.path.isfile(fname):
+                  return None
+              h = hashlib.sha256()
+              with open(fname, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return {
+                  "filename": fname,
+                  "url": f"/downloads/{fname}",
+                  "arch": arch,
+                  "size_bytes": os.path.getsize(fname),
+                  "sha256": h.hexdigest(),
+              }
+
+          mapping = {
+              "deb": (f"nzela-code_{ver}_amd64.deb", "x86_64"),
+              "appimage": (f"nzela-code_{ver}_amd64.AppImage", "x86_64"),
+              "tarball": (f"nzela-code_{ver}_linux_amd64.tar.gz", "x86_64"),
+              "windows_exe": (f"nzela-code_{ver}_windows_x64-setup.exe", "x86_64"),
+              "windows_msi": (f"nzela-code_{ver}_windows_x64.msi", "x86_64"),
+              "macos_arm64": (f"nzela-code_{ver}_macos_aarch64.dmg", "aarch64"),
+              "macos_x64": (f"nzela-code_{ver}_macos_x64.dmg", "x86_64"),
+          }
+
+          artifacts = {}
+          sha_lines = []
+          for key, (fname, arch) in mapping.items():
+              info = file_info(fname, arch)
+              if info:
+                  artifacts[key] = info
+                  sha_lines.append(f"{info[\"sha256\"]}  {fname}")
+
+          for extra in sorted(glob.glob("*.app.tar.gz")):
+              info = file_info(extra, "macos")
+              if info:
+                  sha_lines.append(f"{info[\"sha256\"]}  {extra}")
+
+          with open("SHA256SUMS", "w", encoding="utf-8") as fh:
+              fh.write("\n".join(sha_lines) + "\n")
+
+          releases_manifest = {
+              "version": ver,
+              "published_at": now_iso,
+              "artifacts": artifacts,
+          }
+          with open("releases.json", "w", encoding="utf-8") as fh:
+              json.dump(releases_manifest, fh, indent=2)
+              fh.write("\n")
+
+          updater_candidates = {
+              "linux-x86_64": f"nzela-code_{ver}_amd64.AppImage",
+              "windows-x86_64": f"nzela-code_{ver}_windows_x64-setup.exe",
+              "darwin-aarch64": f"nzela-code_{ver}_macos_aarch64.app.tar.gz",
+              "darwin-x86_64": f"nzela-code_{ver}_macos_x64.app.tar.gz",
+          }
+          platforms = {}
+          for plat, fname in updater_candidates.items():
+              sig_path = fname + ".sig"
+              if os.path.isfile(fname) and os.path.isfile(sig_path):
+                  sig = open(sig_path, encoding="utf-8").read().strip()
+                  if sig:
+                      platforms[plat] = {
+                          "signature": sig,
+                          "url": f"{base_dl}/{fname}",
+                      }
+
+          latest_manifest = {
+              "version": ver,
+              "notes": f"Nzela Code v{ver}",
+              "pub_date": now_iso,
+              "platforms": platforms,
+          }
+          with open("latest.json", "w", encoding="utf-8") as fh:
+              json.dump(latest_manifest, fh, indent=2)
+              fh.write("\n")
+
+          print("Generated releases.json:", json.dumps(releases_manifest, indent=2))
+          print("Generated latest.json platforms:", list(platforms.keys()))
+          '
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VER: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_dist/* --clobber
+          else
+            gh release create "$TAG" release_dist/* \
+              --title "Nzela Code v${VER}" \
+              --notes "Nzela Code v${VER} cross-platform desktop release (Windows, macOS, Linux)."
+          fi
+
+      - name: Deploy installers and updater manifests to code.nzela.dev
+        if: needs.version.outputs.publish_vps == 'true'
+        shell: bash
+        env:
+          DEPLOY_KEY: ${{ secrets.NZELA_DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.NZELA_DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DEPLOY_KEY:-}" || -z "${DEPLOY_HOST:-}" ]]; then
+            echo "NZELA_DEPLOY_SSH_KEY or NZELA_DEPLOY_HOST secret is empty; skipping VPS upload."
+            exit 0
+          fi
+          host="$DEPLOY_HOST"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/nzela_deploy_key
+          chmod 600 ~/.ssh/nzela_deploy_key
+          ssh -i ~/.ssh/nzela_deploy_key -o StrictHostKeyChecking=accept-new "$host" \
+            "mkdir -p /opt/nzela/downloads/.staging && rm -rf /opt/nzela/downloads/.staging/*"
+          scp -i ~/.ssh/nzela_deploy_key -o StrictHostKeyChecking=accept-new \
+            release_dist/* "${host}:/opt/nzela/downloads/.staging/"
+          ssh -i ~/.ssh/nzela_deploy_key -o StrictHostKeyChecking=accept-new "$host" \
+            "chmod 644 /opt/nzela/downloads/.staging/* && mv -f /opt/nzela/downloads/.staging/* /opt/nzela/downloads/ && rmdir /opt/nzela/downloads/.staging"
+          rm -f ~/.ssh/nzela_deploy_key

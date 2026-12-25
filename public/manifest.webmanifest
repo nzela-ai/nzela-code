@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Nzela Code",
+  "short_name": "Nzela Code",
+  "description": "The coding agent of Nzela: it plans, writes and reviews code in your projects.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "categories": ["developer tools", "productivity"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

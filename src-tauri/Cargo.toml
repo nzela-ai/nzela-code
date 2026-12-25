@@ -1,0 +1,31 @@
+[package]
+name = "nzela-code"
+version = "0.1.1"
+description = "Nzela Code, the coding agent of Nzela"
+authors = ["Nzela"]
+license = "Apache-2.0"
+homepage = "https://code.nzela.dev"
+repository = "https://github.com/nzela-ai/nzela-code"
+edition = "2021"
+
+[lib]
+name = "tidecode_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+getrandom = "0.3"
+ureq = { version = "3", features = ["json"] }
+open = "5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

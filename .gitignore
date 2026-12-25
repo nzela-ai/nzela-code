@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.tide-bin/
+.tide-data/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+rituel/
+*.log
+.env
+.env.*
+.tide/
