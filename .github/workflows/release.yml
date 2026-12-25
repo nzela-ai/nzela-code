@@ -86,17 +86,12 @@ jobs:
             goos: windows
             goarch: amd64
             ext: '.exe'
-          - label: macos-arm64
-            runner: macos-14
-            rust_target: aarch64-apple-darwin
-            goos: darwin
-            goarch: arm64
-            ext: ''
-          - label: macos-x64
+          - label: macos
             runner: macos-15
-            rust_target: x86_64-apple-darwin
+            rust_target: aarch64-apple-darwin,x86_64-apple-darwin
+            cache_key: macos-x64
             goos: darwin
-            goarch: amd64
+            goarch: both
             ext: ''
     runs-on: ${{ matrix.runner }}
     steps:
@@ -158,26 +153,38 @@ jobs:
           set -euo pipefail
           rm -f src-tauri/binaries/*
           mkdir -p src-tauri/binaries
-          if [[ "$GOOS" == "windows" ]]; then
-            export PATH="/c/ProgramData/mingw64/mingw64/bin:/c/msys64/mingw64/bin:/c/msys64/ucrt64/bin:$PATH"
-          fi
-          raw_dest="$PWD/src-tauri/binaries/nzela-tided-${RUST_TARGET}${EXT}"
-          if command -v cygpath >/dev/null 2>&1; then
-            dest="$(cygpath -w "$raw_dest")"
-          else
-            dest="$raw_dest"
-          fi
-          if [[ "$GOOS" == "darwin" && "$GOARCH" == "amd64" ]]; then
-            export CC="clang -arch x86_64"
-            export CXX="clang++ -arch x86_64"
-          fi
           ldflags="-s -w -X github.com/tidert/tidert/runtime/internal/platform/version.Version=${VERSION}"
-          if [[ -f "_tidert/runtime/cmd/tided/go.mod" ]]; then
-            CGO_ENABLED=1 go build -C "_tidert/runtime/cmd/tided" -trimpath -tags treesitter -ldflags "$ldflags" -o "$dest" .
+          build_one() {
+            local target_arch="$1"
+            local target_triple="$2"
+            local raw_dest="$PWD/src-tauri/binaries/nzela-tided-${target_triple}${EXT}"
+            local dest="$raw_dest"
+            if command -v cygpath >/dev/null 2>&1; then
+              dest="$(cygpath -w "$raw_dest")"
+            fi
+            (
+              export GOARCH="$target_arch"
+              if [[ "$GOOS" == "windows" ]]; then
+                export PATH="/c/ProgramData/mingw64/mingw64/bin:/c/msys64/mingw64/bin:/c/msys64/ucrt64/bin:$PATH"
+              fi
+              if [[ "$GOOS" == "darwin" && "$target_arch" == "amd64" ]]; then
+                export CC="clang -arch x86_64"
+                export CXX="clang++ -arch x86_64"
+              fi
+              if [[ -f "_tidert/runtime/cmd/tided/go.mod" ]]; then
+                CGO_ENABLED=1 go build -C "_tidert/runtime/cmd/tided" -trimpath -tags treesitter -ldflags "$ldflags" -o "$dest" .
+              else
+                CGO_ENABLED=1 go build -C "_tidert/runtime" -trimpath -tags treesitter -ldflags "$ldflags" -o "$dest" ./cmd/tided
+              fi
+            )
+            ls -lh "$raw_dest"
+          }
+          if [[ "$GOARCH" == "both" ]]; then
+            build_one arm64 aarch64-apple-darwin
+            build_one amd64 x86_64-apple-darwin
           else
-            CGO_ENABLED=1 go build -C "_tidert/runtime" -trimpath -tags treesitter -ldflags "$ldflags" -o "$dest" ./cmd/tided
+            build_one "$GOARCH" "$RUST_TARGET"
           fi
-          ls -lh "$raw_dest"
           rm -rf _tidert
 
       - name: Setup Bun
@@ -215,7 +222,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: 'src-tauri -> target'
-          key: ${{ matrix.label }}
+          key: ${{ matrix.cache_key || matrix.label }}
 
       - name: Build Tauri desktop bundles and signed updater artifacts
         shell: bash
@@ -225,7 +232,12 @@ jobs:
           NO_STRIP: 'true'
         run: |
           set -euo pipefail
-          bunx tauri build --target ${{ matrix.rust_target }}
+          for target in $(echo "${{ matrix.rust_target }}" | tr ',' ' '); do
+            if [[ "${{ matrix.goos }}" == "darwin" ]]; then
+              hdiutil detach "/Volumes/Nzela Code" -force 2>/dev/null || true
+            fi
+            bunx tauri build --target "$target"
+          done
 
       - name: Collect normalized release artifacts
         shell: bash
@@ -277,20 +289,23 @@ jobs:
             fi
           fi
 
-          if [[ "$LABEL" == "macos-arm64" || "$LABEL" == "macos-x64" ]]; then
-            arch_tag="aarch64"
-            [[ "$LABEL" == "macos-x64" ]] && arch_tag="x64"
-            dmg_src="$(find "$bdir/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
-            if [[ -n "$dmg_src" && -f "$dmg_src" ]]; then
-              cp "$dmg_src" "$out/nzela-code_${VER}_macos_${arch_tag}.dmg"
-            fi
-            apptar_src="$(find "$bdir/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
-            if [[ -n "$apptar_src" && -f "$apptar_src" ]]; then
-              cp "$apptar_src" "$out/nzela-code_${VER}_macos_${arch_tag}.app.tar.gz"
-              if [[ -f "${apptar_src}.sig" ]]; then
-                cp "${apptar_src}.sig" "$out/nzela-code_${VER}_macos_${arch_tag}.app.tar.gz.sig"
+          if [[ "$LABEL" == "macos" ]]; then
+            for pair in "aarch64-apple-darwin:aarch64" "x86_64-apple-darwin:x64"; do
+              triple="${pair%%:*}"
+              arch_tag="${pair##*:}"
+              mbdir="src-tauri/target/${triple}/release/bundle"
+              dmg_src="$(find "$mbdir/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+              if [[ -n "$dmg_src" && -f "$dmg_src" ]]; then
+                cp "$dmg_src" "$out/nzela-code_${VER}_macos_${arch_tag}.dmg"
               fi
-            fi
+              apptar_src="$(find "$mbdir/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
+              if [[ -n "$apptar_src" && -f "$apptar_src" ]]; then
+                cp "$apptar_src" "$out/nzela-code_${VER}_macos_${arch_tag}.app.tar.gz"
+                if [[ -f "${apptar_src}.sig" ]]; then
+                  cp "${apptar_src}.sig" "$out/nzela-code_${VER}_macos_${arch_tag}.app.tar.gz.sig"
+                fi
+              fi
+            done
           fi
 
           ls -lh "$out"
