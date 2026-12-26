@@ -19,9 +19,14 @@ on:
         required: false
         type: boolean
         default: true
+      publish_from_run_id:
+        description: 'Optional existing Actions run ID to publish built dist-* artifacts from'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: nzela-code-release-${{ github.ref }}
@@ -36,6 +41,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       tidert_ref: ${{ steps.meta.outputs.tidert_ref }}
       publish_vps: ${{ steps.meta.outputs.publish_vps }}
+      from_run_id: ${{ steps.meta.outputs.from_run_id }}
     steps:
       - id: meta
         shell: bash
@@ -45,12 +51,15 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_TIDERT_REF: ${{ github.event.inputs.tidert_ref }}
           INPUT_PUBLISH_VPS: ${{ github.event.inputs.publish_vps }}
+          INPUT_FROM_RUN_ID: ${{ github.event.inputs.publish_from_run_id }}
         run: |
           set -euo pipefail
+          from_run_id=""
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             ver="${INPUT_VERSION#v}"
             tidert_ref="${INPUT_TIDERT_REF:-feat/bash-complex-commands}"
             publish_vps="${INPUT_PUBLISH_VPS:-true}"
+            from_run_id="${INPUT_FROM_RUN_ID:-}"
           else
             ver="${REF_NAME#v}"
             tidert_ref="feat/bash-complex-commands"
@@ -65,11 +74,13 @@ jobs:
             echo "tag=v$ver"
             echo "tidert_ref=$tidert_ref"
             echo "publish_vps=$publish_vps"
+            echo "from_run_id=$from_run_id"
           } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.label }}
     needs: version
+    if: needs.version.outputs.from_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -320,14 +331,26 @@ jobs:
   publish:
     name: Publish GitHub Release and code.nzela.dev
     needs: [version, build]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.version.outputs.from_run_id != '')) }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download all OS build artifacts
+      - name: Download all OS build artifacts from current run
+        if: needs.version.outputs.from_run_id == ''
         uses: actions/download-artifact@v4
         with:
           pattern: dist-*
           path: release_dist
           merge-multiple: true
+
+      - name: Download all OS build artifacts from existing run
+        if: needs.version.outputs.from_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release_dist
+          merge-multiple: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ needs.version.outputs.from_run_id }}
 
       - name: Generate SHA256SUMS, Tauri latest.json, and code.nzela.dev releases.json
         shell: bash
@@ -336,7 +359,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release_dist
-          python3 -c '
+          python3 - <<'PY'
           import datetime, glob, hashlib, json, os
 
           ver = os.environ["VER"]
@@ -374,12 +397,14 @@ jobs:
               info = file_info(fname, arch)
               if info:
                   artifacts[key] = info
-                  sha_lines.append(f"{info[\"sha256\"]}  {fname}")
+                  sha256_val = info["sha256"]
+                  sha_lines.append(f"{sha256_val}  {fname}")
 
           for extra in sorted(glob.glob("*.app.tar.gz")):
               info = file_info(extra, "macos")
               if info:
-                  sha_lines.append(f"{info[\"sha256\"]}  {extra}")
+                  sha256_val = info["sha256"]
+                  sha_lines.append(f"{sha256_val}  {extra}")
 
           with open("SHA256SUMS", "w", encoding="utf-8") as fh:
               fh.write("\n".join(sha_lines) + "\n")
@@ -422,7 +447,7 @@ jobs:
 
           print("Generated releases.json:", json.dumps(releases_manifest, indent=2))
           print("Generated latest.json platforms:", list(platforms.keys()))
-          '
+          PY
 
       - name: Create or update GitHub Release
         shell: bash
@@ -432,10 +457,12 @@ jobs:
           VER: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release_dist/* --clobber
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_dist/* --clobber -R "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" release_dist/* \
+              -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "Nzela Code v${VER}" \
               --notes "Nzela Code v${VER} cross-platform desktop release (Windows, macOS, Linux)."
           fi
