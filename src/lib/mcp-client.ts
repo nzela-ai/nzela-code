@@ -583,6 +583,49 @@ export async function testManagedMcpServer(
   }
 }
 
+export async function launchMcpOAuthInBrowser(options: {
+  kind: 'native' | 'managed'
+  targetId: string
+  agentId?: string
+  v1BaseUrl?: string
+  token?: string
+}): Promise<{ opened: boolean; authUrl: string }> {
+  const { kind, targetId, agentId = 'tidecode', v1BaseUrl, token } = options
+  if (isTauriDesktop() && token) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const authUrl = await invoke<string>('desktop_open_mcp_oauth', {
+      kind,
+      agentId,
+      targetId,
+      token,
+    })
+    return { opened: Boolean(authUrl), authUrl: authUrl || '' }
+  }
+
+  const res = await requestLocalMcpBroker(
+    'POST',
+    '/oauth-start',
+    v1BaseUrl,
+    token,
+    { kind, agentId, targetId },
+  )
+  if (!res.ok) {
+    throw new Error(extractErrorString(res.data, res.status))
+  }
+  const payload = (res.data || {}) as {
+    launch_url?: string
+    auth_url?: string
+    authorize_url?: string
+  }
+  const targetUrl = payload.launch_url || payload.auth_url || payload.authorize_url || ''
+  const authUrl = payload.auth_url || payload.authorize_url || ''
+  if (targetUrl) {
+    window.open(targetUrl, '_blank', 'noopener,noreferrer,width=640,height=760')
+    return { opened: true, authUrl }
+  }
+  return { opened: false, authUrl: '' }
+}
+
 export async function startManagedMcpOAuth(
   v1BaseUrl: string | undefined,
   token: string | undefined,

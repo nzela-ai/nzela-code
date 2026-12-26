@@ -501,6 +501,7 @@ except OSError:
 `
 
 const terminalSessions = new Map()
+const mcpOAuthLaunches = new Map()
 
 function destroyTerminalSession(id) {
   const session = terminalSessions.get(id)
@@ -1155,6 +1156,30 @@ export function createAuthBrokerMiddleware(rootDir) {
       }
     }
 
+    if (pathname.startsWith('/mcp/oauth-launch/')) {
+      if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+        sendJson(403, { error: 'Loopback only' })
+        return
+      }
+      const nonce = pathname.slice('/mcp/oauth-launch/'.length).trim()
+      const entry = mcpOAuthLaunches.get(nonce)
+      mcpOAuthLaunches.delete(nonce)
+      if (!entry || entry.expiresAt < Date.now()) {
+        res.statusCode = 400
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.end('OAuth launch ticket expired. Start the connection again from Nzela Code.')
+        return
+      }
+      res.statusCode = 302
+      if (entry.setCookies.length > 0) {
+        res.setHeader('Set-Cookie', entry.setCookies)
+      }
+      res.setHeader('Location', entry.authUrl)
+      res.setHeader('Cache-Control', 'no-store')
+      res.end()
+      return
+    }
+
     if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
       if (!isLoopbackAddress(req.socket?.remoteAddress)) {
         sendJson(403, { error: 'Local MCP management is restricted to loopback' })
@@ -1166,12 +1191,96 @@ export function createAuthBrokerMiddleware(rootDir) {
         return
       }
 
+      const subPath = pathname.slice('/mcp'.length) || '/'
+      const daemonOrigin = runtimeBase.replace(/\/v1$/, '')
+
+      if (req.method === 'POST' && subPath === '/oauth-start') {
+        const parsed = await readJsonBody(req)
+        const kind = parsed?.kind === 'native' ? 'native' : 'managed'
+        const targetId = String(parsed?.targetId || '').replace(/[^a-zA-Z0-9._-]/g, '')
+        const agentId = String(parsed?.agentId || 'tidecode').replace(/[^a-zA-Z0-9._-]/g, '') || 'tidecode'
+        if (!targetId) {
+          sendJson(400, { error: 'Missing targetId' })
+          return
+        }
+
+        let upstream
+        if (kind === 'native') {
+          const authHeader = String(req.headers.authorization || '').trim()
+          if (!authHeader) {
+            sendJson(401, { error: 'Missing Authorization header' })
+            return
+          }
+          upstream = await fetch(
+            `${runtimeBase}/agents/${encodeURIComponent(agentId)}/connectors/${encodeURIComponent(targetId)}/connect`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: authHeader,
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+              },
+              body: '{}',
+            },
+          )
+        } else {
+          const internalUserId = await resolveVerifiedInternalUserId(
+            runtimeBase,
+            req.headers.authorization,
+          )
+          upstream = await fetch(
+            `${daemonOrigin}/api/mcp/servers/${encodeURIComponent(targetId)}/connect`,
+            {
+              method: 'POST',
+              headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-User-ID': internalUserId,
+              },
+              body: '{}',
+            },
+          )
+        }
+
+        const data = await upstream.json().catch(() => ({}))
+        if (!upstream.ok) {
+          sendJson(upstream.status, data)
+          return
+        }
+        const authUrl =
+          (typeof data?.authorize_url === 'string' && data.authorize_url) ||
+          (typeof data?.auth_url === 'string' && data.auth_url) ||
+          ''
+        if (!authUrl) {
+          sendJson(200, { ...data, auth_url: '', launch_url: '' })
+          return
+        }
+        const setCookies =
+          typeof upstream.headers.getSetCookie === 'function'
+            ? upstream.headers.getSetCookie()
+            : upstream.headers.get('set-cookie')
+              ? [upstream.headers.get('set-cookie')]
+              : []
+        const nonce = crypto.randomBytes(18).toString('hex')
+        const now = Date.now()
+        for (const [k, v] of mcpOAuthLaunches.entries()) {
+          if (v.expiresAt < now) mcpOAuthLaunches.delete(k)
+        }
+        mcpOAuthLaunches.set(nonce, {
+          authUrl,
+          setCookies,
+          expiresAt: now + 60_000,
+        })
+        const portPart = urlObj.port ? `:${urlObj.port}` : ''
+        const launchUrl = `${urlObj.protocol}//127.0.0.1${portPart}/api/auth/mcp/oauth-launch/${nonce}`
+        sendJson(200, { ...data, auth_url: authUrl, launch_url: launchUrl })
+        return
+      }
+
       const internalUserId = await resolveVerifiedInternalUserId(
         runtimeBase,
         req.headers.authorization,
       )
-      const daemonOrigin = runtimeBase.replace(/\/v1$/, '')
-      const subPath = pathname.slice('/mcp'.length) || '/'
 
       let targetPath = ''
       if (req.method === 'GET' && subPath.startsWith('/catalog/')) {

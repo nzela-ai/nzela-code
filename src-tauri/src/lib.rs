@@ -573,6 +573,186 @@ fn desktop_github_cli_token() -> Result<GhCliTokenResponse, String> {
     Ok(GhCliTokenResponse { token, login })
 }
 
+fn extract_set_cookie_header(head: &str) -> Option<String> {
+    for line in head.lines() {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("set-cookie") {
+                let trimmed = val.trim();
+                if trimmed.starts_with("tide_mcp_oauth") {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn http_local_oauth_init(
+    path: &str,
+    bearer_or_empty: &str,
+    user_id_or_empty: &str,
+) -> Result<(Option<String>, serde_json::Value), String> {
+    let _ = wait_for_tided_ready(Duration::from_secs(5));
+    let mut stream = TcpStream::connect(LOCAL_TIDED_ADDR)
+        .map_err(|e| format!("Cannot connect to local tided daemon on {LOCAL_TIDED_ADDR}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let auth_header = if !bearer_or_empty.is_empty() {
+        format!("Authorization: Bearer {bearer_or_empty}\r\n")
+    } else {
+        format!("X-User-ID: {user_id_or_empty}\r\n")
+    };
+    let body = "{}";
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {LOCAL_TIDED_ADDR}\r\nAccept: application/json\r\n{auth_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Failed sending OAuth request to tided: {e}"))?;
+
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Failed reading OAuth response from tided: {e}"))?;
+
+    let (head, payload) = raw
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response from tided".to_string())?;
+    let status_line = head.lines().next().unwrap_or("");
+    let ok = status_line.contains(" 200 ") || status_line.contains(" 201 ");
+    if !ok {
+        return Err(payload.to_string());
+    }
+    let cookie = extract_set_cookie_header(head);
+    let parsed: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| format!("Invalid OAuth JSON from tided: {e}"))?;
+    Ok((cookie, parsed))
+}
+
+fn resolve_verified_internal_user_id(token: &str) -> Result<String, String> {
+    let clean = token.trim().trim_start_matches("Bearer ").trim();
+    let me_raw = http_json_local("GET", "/v1/me", clean, "")?;
+    if let Some(eu) = decode_eut_internal_user_id(clean) {
+        return Ok(eu);
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&me_raw).map_err(|e| format!("Invalid /v1/me JSON: {e}"))?;
+    parsed
+        .pointer("/account/id")
+        .or_else(|| parsed.pointer("/user/id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Unable to resolve internal user ID".to_string())
+}
+
+#[tauri::command]
+async fn desktop_open_mcp_oauth(
+    kind: String,
+    agent_id: Option<String>,
+    target_id: String,
+    token: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_token = token.trim().trim_start_matches("Bearer ").trim().to_string();
+        let safe_target: String = target_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+            .collect();
+        if safe_target.is_empty() {
+            return Err("Invalid connector identifier".to_string());
+        }
+
+        let (cookie, data) = if kind == "native" {
+            let safe_agent: String = agent_id
+                .unwrap_or_else(|| "tidecode".to_string())
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+                .collect();
+            let ag = if safe_agent.is_empty() { "tidecode" } else { &safe_agent };
+            http_local_oauth_init(
+                &format!("/v1/agents/{ag}/connectors/{safe_target}/connect"),
+                &clean_token,
+                "",
+            )?
+        } else {
+            let user_id = resolve_verified_internal_user_id(&clean_token)?;
+            http_local_oauth_init(
+                &format!("/api/mcp/servers/{safe_target}/connect"),
+                "",
+                &user_id,
+            )?
+        };
+
+        let auth_url = data
+            .get("authorize_url")
+            .or_else(|| data.get("auth_url"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+
+        if auth_url.is_empty() {
+            return Ok(String::new());
+        }
+
+        let Some(set_cookie) = cookie else {
+            open::that_detached(&auth_url)
+                .map_err(|e| format!("Cannot open system browser: {e}"))?;
+            return Ok(auth_url);
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Cannot bind local OAuth launch port: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let mut nonce_bytes = [0u8; 16];
+        getrandom::fill(&mut nonce_bytes).map_err(|e| e.to_string())?;
+        let nonce: String = nonce_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let expected_prefix = format!("GET /oauth-start/{nonce} ");
+        let launch_url = format!("http://127.0.0.1:{port}/oauth-start/{nonce}");
+        let redirect_target = auth_url.clone();
+
+        let _ = listener.set_nonblocking(true);
+        thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(45);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                        let mut buf = [0u8; 1024];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req_head = String::from_utf8_lossy(&buf[..n]);
+                        if req_head.starts_with(&expected_prefix) {
+                            let resp = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: {redirect_target}\r\nSet-Cookie: {set_cookie}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                            break;
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        open::that_detached(&launch_url)
+            .map_err(|e| format!("Cannot open system browser: {e}"))?;
+        Ok(auth_url)
+    })
+    .await
+    .map_err(|e| format!("OAuth launch task failed: {e}"))?
+}
+
 #[tauri::command]
 async fn desktop_mcp_request(
     method: String,
@@ -581,19 +761,7 @@ async fn desktop_mcp_request(
     body: Option<String>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let me_raw = http_json_local("GET", "/v1/me", token.trim(), "")?;
-        let user_id = if let Some(eu) = decode_eut_internal_user_id(&token) {
-            eu
-        } else {
-            let parsed: serde_json::Value = serde_json::from_str(&me_raw)
-                .map_err(|e| format!("Invalid /v1/me JSON: {e}"))?;
-            parsed
-                .pointer("/account/id")
-                .or_else(|| parsed.pointer("/user/id"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .ok_or_else(|| "Unable to resolve internal user ID".to_string())?
-        };
+        let user_id = resolve_verified_internal_user_id(&token)?;
 
         let target_path = if method == "GET" && subpath.starts_with("/catalog/") {
             let app_id: String = subpath
@@ -694,6 +862,7 @@ pub fn run() {
             desktop_nzela_top_up,
             desktop_github_cli_status,
             desktop_github_cli_token,
+            desktop_open_mcp_oauth,
             desktop_mcp_request,
             desktop_check_update,
             desktop_install_update,

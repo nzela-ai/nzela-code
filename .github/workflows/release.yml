@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.1.1)'
+        description: 'Release version (e.g. 0.1.2)'
         required: true
-        default: '0.1.1'
+        default: '0.1.2'
       tidert_ref:
         description: 'Git branch or tag of tidert/tidert for bundled tided'
         required: true
-        default: 'feat/bash-complex-commands'
+        default: 'main'
       publish_vps:
         description: 'Upload installers and latest.json to code.nzela.dev'
         required: false
@@ -57,12 +57,12 @@ jobs:
           from_run_id=""
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             ver="${INPUT_VERSION#v}"
-            tidert_ref="${INPUT_TIDERT_REF:-feat/bash-complex-commands}"
+            tidert_ref="${INPUT_TIDERT_REF:-main}"
             publish_vps="${INPUT_PUBLISH_VPS:-true}"
             from_run_id="${INPUT_FROM_RUN_ID:-}"
           else
             ver="${REF_NAME#v}"
-            tidert_ref="feat/bash-complex-commands"
+            tidert_ref="main"
             publish_vps="true"
           fi
           if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then

@@ -37,6 +37,7 @@ import {
   fetchLocalGithubCliStatus,
   fetchLocalGithubCliToken,
   installOrUpdateManagedMcpServer,
+  launchMcpOAuthInBrowser,
   listManagedMcpServers,
   type LocalGithubCliStatus,
   type ManagedMcpServer,
@@ -47,7 +48,6 @@ import {
   parseMcpJsonServers,
   probeMcpDraft,
   sanitizeMcpServerId,
-  startManagedMcpOAuth,
   testManagedMcpServer,
 } from '@/lib/mcp-client'
 import { loadInitialConnection } from '@/lib/platform'
@@ -265,11 +265,17 @@ function useConnectorsController(store?: TideRuntimeStore) {
       setBusyId(preset.id)
       setError(null)
       try {
+        const { baseUrl, token } = readDaemonAuth()
         if (preset.nativeConnector) {
-          const res = await connectConnector(preset.id)
-          if (res?.authorize_url) {
+          const launched = await launchMcpOAuthInBrowser({
+            kind: 'native',
+            targetId: preset.id,
+            agentId: state.agent || 'tidecode',
+            v1BaseUrl: baseUrl,
+            token,
+          })
+          if (launched.opened) {
             pendingOAuthRef.current = { id: preset.id, native: true }
-            window.open(res.authorize_url, '_blank', 'noopener,noreferrer,width=640,height=760')
             clearPoll()
             let attempts = 0
             pollTimerRef.current = window.setInterval(() => {
@@ -300,7 +306,6 @@ function useConnectorsController(store?: TideRuntimeStore) {
         }
 
         if (!preset.url) return
-        const { baseUrl, token } = readDaemonAuth()
         await installOrUpdateManagedMcpServer(baseUrl, token, {
           server_id: preset.id,
           display_name: preset.name,
@@ -309,9 +314,13 @@ function useConnectorsController(store?: TideRuntimeStore) {
           auth_type: 'oauth2',
         })
         await refresh()
-        const oauth = await startManagedMcpOAuth(baseUrl, token, preset.id)
+        await launchMcpOAuthInBrowser({
+          kind: 'managed',
+          targetId: preset.id,
+          v1BaseUrl: baseUrl,
+          token,
+        })
         pendingOAuthRef.current = { id: preset.id, native: false }
-        window.open(oauth.auth_url, '_blank', 'noopener,noreferrer,width=640,height=760')
         clearPoll()
         let attempts = 0
         pollTimerRef.current = window.setInterval(() => {
@@ -330,10 +339,10 @@ function useConnectorsController(store?: TideRuntimeStore) {
     },
     [
       clearPoll,
-      connectConnector,
       loadConnectors,
       refresh,
       runManagedTest,
+      state.agent,
       syncDiscoveredAgentTools,
     ],
   )
@@ -344,9 +353,13 @@ function useConnectorsController(store?: TideRuntimeStore) {
       setBusyId(serverId)
       setError(null)
       try {
-        const oauth = await startManagedMcpOAuth(baseUrl, token, serverId)
+        await launchMcpOAuthInBrowser({
+          kind: 'managed',
+          targetId: serverId,
+          v1BaseUrl: baseUrl,
+          token,
+        })
         pendingOAuthRef.current = { id: serverId, native: false }
-        window.open(oauth.auth_url, '_blank', 'noopener,noreferrer,width=640,height=760')
         clearPoll()
         let attempts = 0
         pollTimerRef.current = window.setInterval(() => {
@@ -1660,11 +1673,19 @@ export function TideConnectApprovalCard({
         setBusy(true)
         setError(null)
         try {
-          const res = await connectConnector(id)
-          if (res?.authorize_url && typeof window !== 'undefined') {
-            window.open(res.authorize_url, '_blank', 'noopener,noreferrer,width=640,height=760')
-          } else if (res?.status === 'connected') {
-            await approve(approval.id, 'connected')
+          const { baseUrl, token } = readDaemonAuth()
+          const launched = await launchMcpOAuthInBrowser({
+            kind: 'native',
+            targetId: id,
+            agentId: state.agent || 'tidecode',
+            v1BaseUrl: baseUrl,
+            token,
+          })
+          if (!launched.opened) {
+            const list = await loadConnectors()
+            if (list.some((c) => c.id === id && c.status === 'connected')) {
+              await approve(approval.id, 'connected')
+            }
           }
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Connection failed')
