@@ -824,10 +824,10 @@ function TideCodeStudioShell({
           >
             <PanelLeft aria-hidden />
             {!leftIsVisible && backgroundRunningCount > 0 ? (
-              <span className="inline-flex size-4 shrink-0 items-center justify-center text-foreground/85">
+              <span className="inline-flex h-4 w-[21px] shrink-0 items-center justify-center text-foreground/85">
                 <NzelaMark
                   animated
-                  className="h-3.5 w-4.5"
+                  className="h-3.5 w-[21px]"
                   label={isFr ? 'Sessions en cours' : 'Running sessions'}
                 />
               </span>
@@ -1148,7 +1148,7 @@ function TideCodeStudioShell({
               <SheetHeader>
                 <SheetTitle>
                   <span className="inline-flex items-center gap-2">
-                    <NzelaMark className="h-4 w-5.5" />
+                    <NzelaMark className="h-4 w-6" />
                     <span>{PRODUCT_NAME}</span>
                   </span>
                 </SheetTitle>
@@ -1584,7 +1584,7 @@ export function App() {
                   id: 'nzela',
                   label: 'Nzela',
                   icon: (
-                    <NzelaMark className="h-3.5 w-4.5" />
+                    <NzelaMark className="h-3.5 w-[21px]" />
                   ),
                 },
               ],
