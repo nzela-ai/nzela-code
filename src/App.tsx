@@ -61,7 +61,6 @@ import { Button } from '@/components/ui/button'
 import { dispatchInsertIntoChat } from '@/components/ui/code-block'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Orb } from '@/components/ui/orb'
 import { PasswordInput } from '@/components/ui/password-input'
 import {
   Popover,
@@ -826,9 +825,9 @@ function TideCodeStudioShell({
             <PanelLeft aria-hidden />
             {!leftIsVisible && backgroundRunningCount > 0 ? (
               <span className="inline-flex size-4 shrink-0 items-center justify-center text-foreground/85">
-                <Orb
-                  variant="S2"
-                  size={15}
+                <NzelaMark
+                  animated
+                  className="h-3.5 w-4.5"
                   label={isFr ? 'Sessions en cours' : 'Running sessions'}
                 />
               </span>
@@ -843,7 +842,7 @@ function TideCodeStudioShell({
           </Button>
 
           <div className="flex shrink-0 items-center gap-2 ps-0.5 sm:ps-1">
-            <NzelaMark className="h-4 w-5.5" />
+            <NzelaMark hoverAnimate className="h-4 w-5.5" />
             <span className="hidden text-sm font-semibold tracking-tight min-[420px]:inline">
               {PRODUCT_NAME}
             </span>
@@ -1173,7 +1172,7 @@ function TideCodeStudioShell({
             >
               <TideChat
                 fullHeight
-                mark={<NzelaMark className="h-6 w-8" label={PRODUCT_NAME} />}
+                mark={<NzelaMark animated className="h-7 w-9" label={PRODUCT_NAME} />}
                 showEffortPicker
                 locale={connection.locale}
                 onOpenPlan={handleOpenPlan}
@@ -1577,7 +1576,7 @@ export function App() {
     return (
       <TideAuthGate
         appName={PRODUCT_NAME}
-        logo={<NzelaMark className="h-5 w-7" label={PRODUCT_NAME} />}
+        logo={<NzelaMark hoverAnimate className="h-5 w-7" label={PRODUCT_NAME} />}
         {...(nzelaSignIn
           ? {
               providers: [
