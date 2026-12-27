@@ -1172,7 +1172,7 @@ function TideCodeStudioShell({
             >
               <TideChat
                 fullHeight
-                mark={<NzelaMark animated className="h-7 w-[42px]" label={PRODUCT_NAME} />}
+                mark={<NzelaMark animated className="h-6 w-9" label={PRODUCT_NAME} />}
                 showEffortPicker
                 locale={connection.locale}
                 onOpenPlan={handleOpenPlan}

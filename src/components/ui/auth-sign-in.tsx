@@ -214,7 +214,7 @@ export function AuthSignInPage({
       <div className="relative z-10 flex w-full max-w-[324px] flex-col items-center gap-7">
         <div className="flex flex-col items-center gap-3.5 text-center">
           {logo ? (
-            <div className="flex size-10 items-center justify-center rounded-xl border border-border/80 bg-card shadow-sm">
+            <div className="flex h-10 min-w-10 items-center justify-center rounded-xl border border-border/80 bg-card px-2 shadow-sm">
               {logo}
             </div>
           ) : null}

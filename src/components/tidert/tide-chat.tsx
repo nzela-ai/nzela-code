@@ -469,7 +469,7 @@ export function TideChat({
         {isEmptySession ? (
           <div className="pointer-events-none absolute inset-x-0 top-0 bottom-28 z-10 flex flex-col items-center justify-center overflow-y-auto px-4 py-4 text-center sm:bottom-32 sm:px-6">
             <div className="pointer-events-auto flex max-w-lg flex-col items-center gap-3 sm:gap-4">
-              <div className="grid size-13 place-items-center rounded-2xl bg-card shadow-xs ring-1 ring-border/70">
+              <div className="grid h-13 min-w-13 place-items-center rounded-2xl bg-card px-2.5 shadow-xs ring-1 ring-border/70">
                 {mark ?? (
                   <TideMark
                     animation={emptyAnimation}
