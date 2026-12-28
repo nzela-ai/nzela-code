@@ -1032,7 +1032,7 @@ function TideCodeStudioShell({
                     id="tide-agent-id"
                     value={draftAgent}
                     onChange={(event) => setDraftAgent(event.target.value)}
-                    placeholder="tidecode"
+                    placeholder="nzela-code"
                   />
                 </div>
 

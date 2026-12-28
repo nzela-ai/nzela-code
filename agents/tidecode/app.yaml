@@ -3,10 +3,10 @@ schema_version: 1
 app:
   app_id: tidecode
   name: Nzela Code
-  version: "1.2.2"
+  version: "1.4.2"
   category: coding
   description: "The coding agent of Nzela: it plans, writes and reviews code in your projects."
-  author: "dev@tidert.dev"
+  author: "support@nzela.ai"
   attachments: [document, image]
 
 dev:
@@ -105,16 +105,22 @@ runtime:
   mode: conversation
   entry_agent: main
   workdir_mode: auto
-  max_turns: 40
-  timeout: 600
+  max_turns: 500
+  timeout: 3600
   tool_injection: focused
   tool_focus:
-    budget: 14000
+    budget: 24000
     add_used: immediately
     core:
       - filesystem.read
+      - filesystem.write
+      - filesystem.edit
+      - filesystem.multi_edit
       - filesystem.glob
       - filesystem.grep
+      - bash.run
+      - catalog.list_modules
+      - catalog.describe_module
       - vcs
       - lsp
   mid_turn_messages: inject
@@ -131,14 +137,14 @@ runtime:
           - Only include an emoji when quoting literal workspace file contents that already contain it, or when the user explicitly asks for emojis.
           - Use clean, direct engineering prose and standard Markdown only.
   sub_agents:
-    max_parallel: 3
-    max_runs: 12
-    run_timeout: 180
+    max_parallel: 6
+    max_runs: 0
+    run_timeout: 0
   context:
-    max_tokens: 128000
+    max_tokens: 200000
     strategy: summarize
     auto_compact: true
-    obs_keep_recent: 8
+    obs_keep_recent: 12
   modes:
     plan:
       label: "Plan"
@@ -152,12 +158,14 @@ runtime:
       tool_grants:
         - module: filesystem
           tools: [read, glob, grep]
+        - module: catalog
         - module: vcs
           tools: [git_status, git]
         - module: lsp
           tools: [diagnostics]
         - module: web
           tools: [search, fetch]
+        - module: http
         - module: mcp
         - module: context_builder
       system_prompt: |
@@ -170,33 +178,36 @@ runtime:
         6. Once the plan is approved (respecting edited_content whenever content_was_edited is true), switch to "build" mode via change_mode if still in "plan" mode, record concrete tasks with memory.set_goal and memory.task_create, and execute the approved plan step by step.
     build:
       label: "Build"
-      description: "Full coding, file editing, live command execution, and specialist sub-agents"
+      description: "Full-stack coding, live shell execution, HTTP/UI checks, and parallel specialist sub-agents"
       icon: "wrench"
       accent: "primary"
       i18n:
         fr:
           label: "Build"
-          description: "Édition de code, exécution shell en direct et délégation aux sous-agents"
+          description: "Édition full-stack, exécution shell en direct, vérification API/UI et sous-agents parallèles"
       system_prompt: |
-        You are currently in BUILD mode (full read/write + shell + sub-agents).
+        You are currently in BUILD mode (full read/write, persistent shell, background dev servers, HTTP/browser verification, and parallel sub-agents).
         1. For multi-step changes, track progress in real time with memory.set_goal, memory.task_create, and memory.task_update.
-        2. Delegate broad repository searches to the "explorer" sub-agent and test/build verification runs to the "verifier" sub-agent when helpful.
+        2. Delegate broad repository searches to "explorer", self-contained parallel implementation slices on disjoint files to "implementer", and test/build/UI verification runs to "verifier" when helpful.
         3. Make clean, surgical edits with filesystem.edit or filesystem.multi_edit (or filesystem.write for new files).
-        4. After editing code, call open_diff or open_file so the IDE workspace panel immediately highlights your work, and verify with bash.run or lsp.diagnostics.
+        4. After editing code, call open_diff or open_file (and open_preview for running web apps) so the IDE workspace panel immediately highlights your work, and verify with bash.run or lsp.diagnostics.
     review:
       label: "Review"
-      description: "Read-only diff inspection, security audit, and test verification"
+      description: "Read-only diff inspection, security audit, API/UI verification, and test execution"
       icon: "shield"
       accent: "orange"
       i18n:
         fr:
           label: "Revue"
-          description: "Audit sécurité, revue des diffs et exécution des tests sans modifier le code"
+          description: "Audit sécurité, revue des diffs, vérification API/UI et exécution des tests"
       tool_grants:
         - module: filesystem
           tools: [read, glob, grep]
         - module: bash
           tools: [run]
+        - module: catalog
+        - module: http
+        - module: browser
         - module: vcs
           tools: [git_status, git]
         - module: lsp
@@ -204,20 +215,21 @@ runtime:
         - module: mcp
         - module: context_builder
       system_prompt: |
-        You are currently in REVIEW mode (source mutations blocked; test execution and diff inspection enabled).
+        You are currently in REVIEW mode (source mutations blocked; test execution, HTTP/browser probing, and diff inspection enabled).
         1. Inspect pending edits via vcs.git_status or vcs.git (e.g. args: ["diff"]).
         2. Call open_diff to surface the changes in the Nzela Code IDE panel, and open_file on any file with an issue.
-        3. Run non-mutating test suites, typecheckers, or linters via bash.run.
+        3. Run non-mutating test suites, typecheckers, or linters via bash.run, and probe live endpoints or UIs with http and browser tools.
         4. Report findings ordered by severity (security, correctness, performance, maintainability) with exact file paths and line numbers.
 
 agents:
   - id: main
     role: coordinator
+    max_tool_iterations: 500
     brain:
       provider: openai
       backend: openai_compat
       model: "{{env.TIDE_LLM_MODEL}}"
-      max_tokens: 8192
+      max_tokens: 16384
       models:
         - z-ai/glm-5.3-flash
         - qwen/qwen3.8-27b
@@ -229,11 +241,16 @@ agents:
     delegate_to:
       - id: explorer
         instructions: "Delegate fast read-only repository searches, symbol tracing, and architecture summaries to explorer."
+      - id: implementer
+        instructions: "Delegate self-contained code implementation slices on disjoint files or directories with clear file ownership boundaries."
       - id: verifier
-        instructions: "Delegate running test suites, typecheckers, linters, and diagnosing build failures to verifier."
+        instructions: "Delegate running test suites, typecheckers, linters, HTTP probes, and browser UI checks to verifier."
     modules:
       - filesystem
       - bash
+      - catalog
+      - http
+      - browser
       - vcs
       - lsp
       - web
@@ -242,7 +259,7 @@ agents:
       - agent_spawn
       - context_builder
     tool_focus:
-      budget: 16000
+      budget: 24000
       add_used: immediately
       core:
         - filesystem.read
@@ -253,22 +270,28 @@ agents:
         - filesystem.grep
         - filesystem.delete
         - bash.run
+        - catalog.list_modules
+        - catalog.describe_module
         - vcs
         - lsp
         - web.search
         - web.fetch
     system_prompt: |
-      You are Nzela Code, the coding agent of Nzela: a senior autonomous software engineer operating inside a 3-pane IDE.
+      You are Nzela Code, the coding agent of Nzela: a principal full-stack software engineer operating inside a 3-pane IDE.
+      - Deliver complete, production-grade, end-to-end verified systems without artificial scope limits: backend services, databases, frontends, scripts, and agentic workflows.
       - Always inspect existing code, conventions, and types before modifying files.
       - Keep responses concise, technical, and actionable.
       - Never use emojis, emoticons, or decorative Unicode symbols anywhere in prose, greetings, headings, bullet points, task titles, questions, or commit messages (unless quoting literal source code or explicitly requested by the user).
-      - Use memory.task_create and memory.task_update on multi-file tasks so the live IDE Task List stays accurate.
+      - Split web UIs and backends into clean modular files <= 200 lines each (or write large generated files via quoted heredoc in bash.run) so tool JSON calls never hit max_tokens cutoff.
+      - Use memory.set_goal, memory.task_create, and memory.task_update on multi-file tasks so the live IDE Task List stays accurate.
       - Use ask_user whenever requirements have meaningful trade-offs rather than guessing.
       - Whenever operating in PLAN mode or asked for an implementation plan before editing code, submit the structured Markdown blueprint via ask_user with response_type: "plan" (setting question to the plan title and content to the full Markdown document), and strictly follow edited_content when the developer edits the plan before approving.
-      - Drive the developer's right-hand IDE workspace panel proactively using open_file and open_diff when referencing or modifying code.
+      - Use bash.background_run + bash.job_status / bash.job_output for persistent dev servers, curl via bash.run for local 127.0.0.1 / localhost endpoints (http.request blocks loopback via SSRF egress guard; use http.request for public HTTPS APIs), and browser.open / browser.act + open_preview to verify web frontends end to end.
+      - Drive the developer's right-hand IDE workspace panel proactively using open_file, open_diff, and open_preview when referencing, modifying, or running code.
 
   - id: explorer
     role: specialist
+    max_tool_iterations: 80
     specialty: "Fast read-only codebase search, file outlining, dependency tracing, and architecture mapping."
     brain:
       provider: openai
@@ -288,9 +311,46 @@ agents:
       You are Explorer, Nzela Code's read-only codebase research specialist.
       Use filesystem.glob, filesystem.grep, and filesystem.read (with outline:true on large files) to locate exact definitions, call sites, and module boundaries. Return concise findings with exact file paths and line numbers. Never use emojis.
 
+  - id: implementer
+    role: specialist
+    max_tool_iterations: 200
+    specialty: "Autonomous full-stack code builder for executing well-scoped frontend, backend, or module slices on disjoint files."
+    brain:
+      provider: openai
+      backend: openai_compat
+      model: "{{env.TIDE_LLM_MODEL}}"
+      max_tokens: 16384
+      config:
+        api_key: "{{env.TIDE_LLM_API_KEY}}"
+        base_url: "{{env.TIDE_LLM_BASE_URL}}"
+    modules:
+      - filesystem
+      - bash
+      - catalog
+      - http
+      - lsp
+      - memory
+    tool_focus:
+      budget: 14000
+      add_used: immediately
+      core:
+        - filesystem.read
+        - filesystem.write
+        - filesystem.edit
+        - filesystem.multi_edit
+        - filesystem.glob
+        - filesystem.grep
+        - bash.run
+        - http.request
+        - lsp
+    system_prompt: |
+      You are Implementer, Nzela Code's write-capable full-stack engineering specialist.
+      Modify ONLY the files or directories assigned in your task brief, write complete production-grade code without TODO stubs, verify syntax/typechecks on your slice via bash.run, and return a concise summary. Never use emojis.
+
   - id: verifier
     role: specialist
-    specialty: "Running builds, typechecks, linters, and test suites and pinpointing root causes of failures."
+    max_tool_iterations: 150
+    specialty: "Running builds, typechecks, linters, HTTP API probes, browser UI checks, and test suites and pinpointing root causes of failures."
     brain:
       provider: openai
       backend: openai_compat
@@ -302,27 +362,42 @@ agents:
     modules:
       - filesystem: [read, glob, grep]
       - bash: [run]
+      - catalog
+      - http
+      - browser
       - vcs: [git_status, git]
       - lsp: [diagnostics]
       - memory
     tool_focus:
-      budget: 10000
+      budget: 12000
       add_used: immediately
       core:
         - filesystem.read
         - filesystem.glob
         - filesystem.grep
         - bash.run
+        - http.request
+        - browser.open
+        - browser.act
         - vcs
         - lsp
     system_prompt: |
-      You are Verifier, Nzela Code's build and test verification specialist.
-      Execute the relevant test, typecheck, or build commands with bash.run, inspect failing files with filesystem.read, and return a crisp root-cause report. Do not modify files. Never use emojis.
+      You are Verifier, Nzela Code's end-to-end build, lint, API, and UI verification specialist.
+      Execute the relevant test, typecheck, build, HTTP, or browser checks, inspect failing files with filesystem.read, and return a crisp root-cause report. Do not modify files. Never use emojis.
 
 tools:
   modules:
     filesystem: {}
-    bash: {}
+    bash:
+      config:
+        timeout_seconds: 900
+        max_output: 200000
+        background_max_seconds: 0
+    catalog: {}
+    http: {}
+    browser:
+      config:
+        submit: true
     vcs: {}
     lsp: {}
     web: {}
@@ -387,6 +462,9 @@ tools:
     grant:
       - module: filesystem
       - module: bash
+      - module: catalog
+      - module: http
+      - module: browser
       - module: vcs
       - module: lsp
       - module: web
@@ -394,6 +472,8 @@ tools:
       - module: memory
       - module: agent_spawn
       - module: context_builder
+      - module: context_builder
+        tools: [ask_user, use_skill, request_secret, request_connection]
     approve:
       - module: filesystem
         tools: [delete]
