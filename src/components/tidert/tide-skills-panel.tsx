@@ -30,6 +30,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { SlidingTabs } from '@/components/ui/sliding-tabs'
 import { Textarea } from '@/components/ui/textarea'
 import type { TideRuntimeStore } from '@/lib/tidert/client'
+import { normalizeLocalPreviewUrl, openExternalUrl } from '@/lib/platform'
 import type { TidePreviewRecord, TideUserSkill } from '@/lib/tidert/types'
 import { cn } from '@/lib/utils'
 
@@ -569,20 +570,31 @@ export function TideMemoryPanel({
 export function TidePreviewPanel({
   store,
   locale,
+  selectedPreviewId,
+  onSelectPreview,
   className,
 }: {
   store?: TideRuntimeStore
   locale?: string
+  selectedPreviewId?: string | null
+  onSelectPreview?: (id: string) => void
   className?: string
 }) {
   const { state } = useTideRuntime(store)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const isFr = locale?.startsWith('fr') ?? false
 
+  const effectiveSelectedId = selectedPreviewId ?? internalSelectedId
+  const handleSelectId = (nextId: string) => {
+    setInternalSelectedId(nextId)
+    onSelectPreview?.(nextId)
+  }
+
   const list: TidePreviewRecord[] = Object.values(state.previews)
   const active =
-    list.find((item) => item.id === selectedId) ?? list[0] ?? null
+    list.find((item) => item.id === effectiveSelectedId) ?? list[0] ?? null
+  const activeUrl = active?.url ? normalizeLocalPreviewUrl(active.url) : ''
 
   if (!active) {
     return (
@@ -618,7 +630,7 @@ export function TidePreviewPanel({
           {list.length > 1 ? (
             <SlidingTabs
               value={active.id}
-              onChange={setSelectedId}
+              onChange={handleSelectId}
               tabs={list.map((item) => ({ id: item.id, label: item.id }))}
             />
           ) : null}
@@ -626,7 +638,7 @@ export function TidePreviewPanel({
             {active.status ?? 'live'}
           </Badge>
           <span className="truncate font-mono text-xs text-foreground">
-            {active.url ?? active.id}
+            {activeUrl || active.id}
           </span>
         </div>
 
@@ -635,30 +647,33 @@ export function TidePreviewPanel({
             variant="ghost"
             size="icon-xs"
             aria-label={isFr ? 'Recharger l’aperçu' : 'Reload preview'}
+            title={isFr ? 'Recharger l’aperçu' : 'Reload preview'}
             onClick={() => setReloadNonce((n) => n + 1)}
           >
             <RefreshCw aria-hidden />
           </Button>
-          {active.url ? (
-            <a
-              href={active.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
+          {activeUrl ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              title={isFr ? 'Ouvrir dans le navigateur' : 'Open in system browser'}
+              onClick={() => {
+                void openExternalUrl(activeUrl)
+              }}
             >
               <span>{isFr ? 'Ouvrir' : 'Open'}</span>
-              <ExternalLink className="size-3.5" aria-hidden />
-            </a>
+              <ExternalLink aria-hidden />
+            </Button>
           ) : null}
         </div>
       </div>
 
-      {active.url ? (
+      {activeUrl ? (
         <iframe
           key={`${active.id}-${String(reloadNonce)}`}
-          src={active.url}
+          src={activeUrl}
           title={`Preview ${active.id}`}
-          sandbox="allow-scripts allow-forms allow-same-origin"
+          sandbox="allow-scripts allow-forms allow-same-origin allow-modals allow-popups allow-downloads"
           className="min-h-0 flex-1 w-full rounded-xl border border-border bg-background"
         />
       ) : null}

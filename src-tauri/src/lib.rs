@@ -828,6 +828,18 @@ async fn desktop_install_update(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn desktop_open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http:// and https:// URLs can be opened externally".to_string());
+    }
+    let normalized = trimmed
+        .replace("://0.0.0.0:", "://localhost:")
+        .replace("://[::]:", "://localhost:");
+    open::that_detached(&normalized).map_err(|e| format!("Cannot open system browser: {e}"))
+}
+
+#[tauri::command]
 fn desktop_pty_close(registry: State<'_, Arc<PtyRegistry>>, id: String) {
     registry.close(&id);
 }
@@ -866,6 +878,7 @@ pub fn run() {
             desktop_mcp_request,
             desktop_check_update,
             desktop_install_update,
+            desktop_open_external_url,
             desktop_pty_open,
             desktop_pty_write,
             desktop_pty_resize,

@@ -70,6 +70,7 @@ export function TideChat({
   emptySlot,
   planApproveTargetMode,
   onOpenPlan,
+  onOpenPreview,
   onTopUp,
   locale,
   placeholder,
@@ -88,6 +89,7 @@ export function TideChat({
   emptySlot?: ReactNode
   planApproveTargetMode?: string
   onOpenPlan?: (planId: string) => void
+  onOpenPreview?: (previewId: string, url?: string) => void
   onTopUp?: () => void
   locale?: string
   placeholder?: string
@@ -153,6 +155,7 @@ export function TideChat({
             turnEndedAt={userRef?.turnEndedAt}
             planApproveTargetMode={planApproveTargetMode}
             onOpenPlan={onOpenPlan}
+            onOpenPreview={onOpenPreview}
             onTopUp={onTopUp}
             onApprove={approve}
             onApproveAlways={approveAlways}
@@ -238,7 +241,6 @@ export function TideChat({
       const snapshot = currentAgentItems
       const userRef = currentUserTurn
       const widgets = Object.values(state.widgets)
-      const previews = Object.values(state.previews)
       currentAgentItems = []
       out.push({
         id: `agent-group-tail-${String(state.turnCount)}`,
@@ -259,6 +261,7 @@ export function TideChat({
                 turnEndedAt={userRef?.turnEndedAt}
                 planApproveTargetMode={planApproveTargetMode}
                 onOpenPlan={onOpenPlan}
+                onOpenPreview={onOpenPreview}
                 onTopUp={onTopUp}
                 onApprove={approve}
                 onApproveAlways={approveAlways}
@@ -271,31 +274,6 @@ export function TideChat({
             {widgets.length > 0 ? (
               <TideWidgetSlot store={activeStore} forwardActionsAsMessages />
             ) : null}
-            {previews.map((preview) => (
-              <div
-                key={preview.id}
-                data-slot="tide-preview-banner"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs"
-              >
-                <div className="flex items-center gap-2">
-                  <Badge variant="blue" size="sm">
-                    {preview.status ?? 'preview'}
-                  </Badge>
-                  <span className="font-mono text-foreground">{preview.url ?? preview.id}</span>
-                </div>
-                {preview.url ? (
-                  <a
-                    href={preview.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 hover:underline"
-                  >
-                    <span>{locale?.startsWith('fr') ? 'Ouvrir l’aperçu' : 'Open preview'}</span>
-                    <ExternalLink className="size-3.5" aria-hidden />
-                  </a>
-                ) : null}
-              </div>
-            ))}
             {waitingFirstEvent ? (
               <TideTurnLoader
                 locale={locale}
@@ -319,6 +297,7 @@ export function TideChat({
     isFr,
     locale,
     onOpenPlan,
+    onOpenPreview,
     onTopUp,
     planApproveTargetMode,
     retryLastMessage,

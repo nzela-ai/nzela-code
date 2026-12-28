@@ -734,6 +734,16 @@ function normalizeWidgets(
   return { ...raw }
 }
 
+function normalizePreviewUrl(url?: string): string | undefined {
+  if (typeof url !== 'string') return url
+  const trimmed = url.trim()
+  if (!trimmed) return undefined
+  return trimmed
+    .replace('://0.0.0.0:', '://localhost:')
+    .replace('://0.0.0.0/', '://localhost/')
+    .replace('://[::]:', '://localhost:')
+}
+
 function normalizePreviews(
   raw?: Record<string, TidePreviewRecord> | TidePreviewRecord[],
 ): Record<string, TidePreviewRecord> {
@@ -741,11 +751,17 @@ function normalizePreviews(
   if (Array.isArray(raw)) {
     const map: Record<string, TidePreviewRecord> = {}
     for (const item of raw) {
-      if (item?.id) map[item.id] = item
+      if (item?.id) map[item.id] = { ...item, url: normalizePreviewUrl(item.url) }
     }
     return map
   }
-  return { ...raw }
+  const normalized: Record<string, TidePreviewRecord> = {}
+  for (const [k, item] of Object.entries(raw)) {
+    if (item) {
+      normalized[k] = { ...item, id: item.id || k, url: normalizePreviewUrl(item.url) }
+    }
+  }
+  return normalized
 }
 
 function deriveFallbackTitle(timeline: TideTimelineItem[]): string {
@@ -1167,6 +1183,7 @@ export function pruneEmptyAbortedTailTurn(
     (entry) =>
       entry.kind === 'tool_call' ||
       entry.kind === 'subagent' ||
+      entry.kind === 'preview' ||
       entry.kind === 'assistant_message',
   )
   if (!endedAbortedOrErrored || producedWork) return state
@@ -1409,6 +1426,24 @@ export function hydrateTideStateFromParts(
   }
 
   const timeline: TideTimelineItem[] = []
+  const prevPreviewTurnById = new Map<
+    string,
+    { userOrdinal: number; at: string; seq?: number }
+  >()
+  if (baseState.conversationId && baseState.conversationId === next.conversationId) {
+    let seenUsers = -1
+    for (const entry of baseState.timeline) {
+      if (entry.kind === 'user_message') {
+        seenUsers += 1
+      } else if (entry.kind === 'preview' && !prevPreviewTurnById.has(entry.previewId)) {
+        prevPreviewTurnById.set(entry.previewId, {
+          userOrdinal: seenUsers,
+          at: entry.at,
+          seq: entry.seq,
+        })
+      }
+    }
+  }
   const reasoningBlocks = { ...next.reasoningBlocks }
   const toolCalls = { ...next.toolCalls }
   const toolOrder = [...next.toolOrder]
@@ -1613,6 +1648,33 @@ export function hydrateTideStateFromParts(
           toolCalls[part.id] = callRecord
           if (!callRecord.isInternalDiscovery) {
             timeline.push({ id: `tool-${part.id}`, kind: 'tool_call', callId: part.id, at })
+            for (const preview of Object.values(next.previews)) {
+              if (
+                !preview?.id ||
+                prevPreviewTurnById.has(preview.id) ||
+                timeline.some(
+                  (entry) => entry.kind === 'preview' && entry.previewId === preview.id,
+                )
+              ) {
+                continue
+              }
+              const purl = preview.url ?? ''
+              const portMatch = /:(\d{2,5})(?:\/|$)/.exec(purl)
+              const hay = `${callRecord.output ?? ''} ${JSON.stringify(callRecord.arguments ?? {})}`
+              if (
+                (purl && hay.includes(purl)) ||
+                (portMatch?.[1] &&
+                  (callRecord.name.includes('bash') || callRecord.name.includes('preview')) &&
+                  hay.includes(portMatch[1]))
+              ) {
+                timeline.push({
+                  id: `preview-${preview.id}`,
+                  kind: 'preview',
+                  previewId: preview.id,
+                  at: endIso ?? startIso,
+                })
+              }
+            }
           }
         } else if (part.type === 'approval') {
           const rawApprovalStatus = (part.status ?? '').toLowerCase()
@@ -1666,6 +1728,34 @@ export function hydrateTideStateFromParts(
               approvalId: part.id,
               at,
             })
+          } else if (
+            record.tool === 'open_preview' ||
+            record.action === 'open_preview'
+          ) {
+            const rawPid = record.params?.id
+            const pid =
+              typeof rawPid === 'string' && rawPid.trim() ? rawPid.trim() : 'main'
+            const rawUrl = record.params?.url
+            const purl =
+              typeof rawUrl === 'string' ? normalizePreviewUrl(rawUrl) : undefined
+            if (purl && !next.previews[pid]) {
+              next.previews = {
+                ...next.previews,
+                [pid]: { id: pid, url: purl, status: 'live' },
+              }
+            }
+            if (
+              !timeline.some(
+                (entry) => entry.kind === 'preview' && entry.previewId === pid,
+              )
+            ) {
+              timeline.push({
+                id: `preview-${pid}`,
+                kind: 'preview',
+                previewId: pid,
+                at: record.resolvedAt ?? record.requestedAt,
+              })
+            }
           }
         } else if (part.type === 'subagent') {
           const durMs =
@@ -1731,6 +1821,39 @@ export function hydrateTideStateFromParts(
   }
   if (next.status !== 'running') {
     flushHydratedUserTurnEnd()
+  }
+
+  for (const preview of Object.values(next.previews)) {
+    if (
+      !preview?.id ||
+      timeline.some((entry) => entry.kind === 'preview' && entry.previewId === preview.id)
+    ) {
+      continue
+    }
+    const saved = prevPreviewTurnById.get(preview.id)
+    const item: TideTimelineItem = {
+      id: `preview-${preview.id}`,
+      kind: 'preview',
+      previewId: preview.id,
+      at: saved?.at ?? timeline.at(-1)?.at ?? new Date(syntheticClockMs).toISOString(),
+      seq: saved?.seq,
+    }
+    if (saved) {
+      let seenUsers = -1
+      let spliceIdx = timeline.length
+      for (let i = 0; i < timeline.length; i += 1) {
+        if (timeline[i]?.kind === 'user_message') {
+          seenUsers += 1
+          if (seenUsers > saved.userOrdinal) {
+            spliceIdx = i
+            break
+          }
+        }
+      }
+      timeline.splice(spliceIdx, 0, item)
+    } else {
+      timeline.push(item)
+    }
   }
 
   if (next.todos.length > 0 && !timeline.some((entry) => entry.kind === 'task_list')) {
@@ -2453,17 +2576,32 @@ function reduceTideEnvelopeInner(
 
     case 'preview.updated': {
       if (isSubagentEvent) return nextBase
+      const alreadyInTimeline = state.timeline.some(
+        (entry) => entry.kind === 'preview' && entry.previewId === event.id,
+      )
       return {
         ...nextBase,
         previews: {
           ...state.previews,
           [event.id]: {
             id: event.id,
-            url: event.url,
-            status: event.status,
-            payload: event.payload,
+            url: normalizePreviewUrl(event.url) ?? state.previews[event.id]?.url,
+            status: event.status ?? state.previews[event.id]?.status,
+            payload: event.payload ?? state.previews[event.id]?.payload,
           },
         },
+        timeline: alreadyInTimeline
+          ? state.timeline
+          : [
+              ...state.timeline,
+              {
+                id: `preview-${event.id}`,
+                kind: 'preview',
+                previewId: event.id,
+                at: event.at || new Date().toISOString(),
+                seq: event.seq,
+              },
+            ],
       }
     }
 

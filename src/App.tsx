@@ -462,6 +462,7 @@ function TideCodeStudioShell({
         status: 'live',
       },
     })
+    setSelectedPreviewId(id)
     revealRightStudio()
     setRightTab('preview')
     return { opened: true, id, url }
@@ -515,6 +516,8 @@ function TideCodeStudioShell({
     else setRightDrawerOpen(true)
   }
 
+  const [selectedPreviewId, setSelectedPreviewId] = useState<string | null>(null)
+
   const handleOpenPlan = useCallback(
     (planId: string) => {
       setPlanSelection({
@@ -526,6 +529,15 @@ function TideCodeStudioShell({
       else setRightDrawerOpen(true)
     },
     [isXl, state.conversationId],
+  )
+
+  const handleOpenPreview = useCallback(
+    (previewId: string) => {
+      setSelectedPreviewId(previewId)
+      setRightTab('preview')
+      revealRightStudio()
+    },
+    [revealRightStudio],
   )
 
   const effectiveRightTab: RightTab =
@@ -767,7 +779,11 @@ function TideCodeStudioShell({
             <TideAgentsPanel locale={connection.locale} className="pr-1" />
           </ScrollArea>
         ) : effectiveRightTab === 'preview' ? (
-          <TidePreviewPanel locale={connection.locale} />
+          <TidePreviewPanel
+            locale={connection.locale}
+            selectedPreviewId={selectedPreviewId}
+            onSelectPreview={setSelectedPreviewId}
+          />
         ) : (
           <TideWorkspacePanel
             key={state.conversationId ?? 'draft'}
@@ -1176,6 +1192,7 @@ function TideCodeStudioShell({
                 showEffortPicker
                 locale={connection.locale}
                 onOpenPlan={handleOpenPlan}
+                onOpenPreview={handleOpenPreview}
                 onTopUp={
                   connection.user?.provider === 'nzela'
                     ? () => {

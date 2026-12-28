@@ -32,6 +32,32 @@ export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
+export function normalizeLocalPreviewUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  return trimmed
+    .replace('://0.0.0.0:', '://localhost:')
+    .replace('://0.0.0.0/', '://localhost/')
+    .replace('://[::]:', '://localhost:')
+}
+
+export async function openExternalUrl(rawUrl: string): Promise<void> {
+  const normalized = normalizeLocalPreviewUrl(rawUrl)
+  if (!normalized) return
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('desktop_open_external_url', { url: normalized })
+      return
+    } catch {
+      // Fall back to window.open below if desktop invoke fails
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(normalized, '_blank', 'noopener,noreferrer')
+  }
+}
+
 export function isStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false
   return (

@@ -86,7 +86,7 @@ export function buildTurnTraceFromState(
       continue
     }
 
-    if (item.kind === 'task_list') continue
+    if (item.kind === 'task_list' || item.kind === 'preview') continue
 
     if (!activeBucket) {
       activeBucket = {

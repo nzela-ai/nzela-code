@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   GitFork,
   MessageSquare,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react'
 
 import { TideApprovalItem } from '@/components/tidert/tide-approval-card'
+import { normalizeLocalPreviewUrl, openExternalUrl } from '@/lib/platform'
 import { TideConnectApprovalCard } from '@/components/tidert/tide-connectors'
 import { TidePlanArtifactCard } from '@/components/tidert/tide-plan-card'
 import { useTideRuntime } from '@/components/tidert/tide-provider'
@@ -605,6 +607,7 @@ export function TideAgentTurnItem({
   showMessageActions = false,
   planApproveTargetMode,
   onOpenPlan,
+  onOpenPreview,
   onTopUp,
   onApprove,
   onApproveAlways,
@@ -620,6 +623,7 @@ export function TideAgentTurnItem({
   showMessageActions?: boolean
   planApproveTargetMode?: string
   onOpenPlan?: (planId: string) => void
+  onOpenPreview?: (previewId: string, url?: string) => void
   onTopUp?: () => void
   onApprove: (id: string, reason?: string) => Promise<void>
   onApproveAlways?: (id: string, reason?: string) => Promise<void>
@@ -662,6 +666,63 @@ export function TideAgentTurnItem({
 
     case 'subagent':
       return <TideSubagentsBar runId={item.runId} store={store} locale={locale} />
+
+    case 'preview': {
+      const preview = state.previews[item.previewId]
+      if (!preview) return null
+      const isFr = locale?.startsWith('fr') ?? false
+      const resolvedUrl = preview.url ? normalizeLocalPreviewUrl(preview.url) : ''
+      return (
+        <div
+          data-slot="tide-preview-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Badge variant="blue" size="sm">
+              {preview.status ?? 'live'}
+            </Badge>
+            <span className="truncate font-mono text-foreground">
+              {resolvedUrl || preview.id}
+            </span>
+          </div>
+          {resolvedUrl ? (
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  if (onOpenPreview) {
+                    onOpenPreview(preview.id, resolvedUrl)
+                  } else {
+                    void openExternalUrl(resolvedUrl)
+                  }
+                }}
+              >
+                <Eye aria-hidden />
+                <span>{isFr ? 'Ouvrir l’aperçu' : 'Open preview'}</span>
+              </Button>
+              {onOpenPreview ? (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={
+                    isFr ? 'Ouvrir dans le navigateur' : 'Open in system browser'
+                  }
+                  title={
+                    isFr ? 'Ouvrir dans le navigateur' : 'Open in system browser'
+                  }
+                  onClick={() => {
+                    void openExternalUrl(resolvedUrl)
+                  }}
+                >
+                  <ExternalLink aria-hidden />
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      )
+    }
 
     case 'compaction':
       return <AgentActionRow step={buildActionStepFromCompaction(item, locale)} />
@@ -928,6 +989,7 @@ export function TideAgentTurnItems({
   turnEndedAt,
   planApproveTargetMode,
   onOpenPlan,
+  onOpenPreview,
   onTopUp,
   onApprove,
   onApproveAlways,
@@ -948,6 +1010,7 @@ export function TideAgentTurnItems({
   turnEndedAt?: string
   planApproveTargetMode?: string
   onOpenPlan?: (planId: string) => void
+  onOpenPreview?: (previewId: string, url?: string) => void
   onTopUp?: () => void
   onApprove: (id: string, reason?: string) => Promise<void>
   onApproveAlways?: (id: string, reason?: string) => Promise<void>
@@ -1099,6 +1162,17 @@ export function TideAgentTurnItems({
         entry.kind === 'compaction'
       ) {
         trailingItems.push(entry)
+        continue
+      }
+
+      if (entry.kind === 'preview') {
+        if (i < firstWorkIdx) {
+          leadingItems.push(entry)
+        } else if (finalAssistantItem && i > lastAssistantAfterWorkIdx) {
+          trailingItems.push(entry)
+        } else {
+          foregroundItems.push(entry)
+        }
         continue
       }
 
@@ -1274,6 +1348,7 @@ export function TideAgentTurnItems({
             showMessageActions={!isTurnRunning && idx === lastAssistantIdx}
             planApproveTargetMode={planApproveTargetMode}
             onOpenPlan={onOpenPlan}
+            onOpenPreview={onOpenPreview}
             onTopUp={onTopUp}
             onApprove={onApprove}
             onApproveAlways={onApproveAlways}
@@ -1298,6 +1373,7 @@ export function TideAgentTurnItems({
           locale={locale}
           planApproveTargetMode={planApproveTargetMode}
           onOpenPlan={onOpenPlan}
+          onOpenPreview={onOpenPreview}
           onTopUp={onTopUp}
           onApprove={onApprove}
           onApproveAlways={onApproveAlways}
@@ -1390,6 +1466,7 @@ export function TideAgentTurnItems({
                     locale={locale}
                     planApproveTargetMode={planApproveTargetMode}
                     onOpenPlan={onOpenPlan}
+                    onOpenPreview={onOpenPreview}
                     onTopUp={onTopUp}
                     onApprove={onApprove}
                     onApproveAlways={onApproveAlways}
@@ -1418,6 +1495,7 @@ export function TideAgentTurnItems({
           locale={locale}
           planApproveTargetMode={planApproveTargetMode}
           onOpenPlan={onOpenPlan}
+          onOpenPreview={onOpenPreview}
           onTopUp={onTopUp}
           onApprove={onApprove}
           onApproveAlways={onApproveAlways}
@@ -1442,6 +1520,7 @@ export function TideAgentTurnItems({
             showMessageActions
             planApproveTargetMode={planApproveTargetMode}
             onOpenPlan={onOpenPlan}
+            onOpenPreview={onOpenPreview}
             onTopUp={onTopUp}
             onApprove={onApprove}
             onApproveAlways={onApproveAlways}
@@ -1462,6 +1541,7 @@ export function TideAgentTurnItems({
           locale={locale}
           planApproveTargetMode={planApproveTargetMode}
           onOpenPlan={onOpenPlan}
+          onOpenPreview={onOpenPreview}
           onTopUp={onTopUp}
           onApprove={onApprove}
           onApproveAlways={onApproveAlways}
@@ -1486,6 +1566,7 @@ export function TideConversationThread({
   showInlineRetries = false,
   planApproveTargetMode,
   onOpenPlan,
+  onOpenPreview,
   onTopUp,
   emptyLabel = 'No runtime events yet. Send a message to start a /v1 conversation.',
 }: {
@@ -1495,6 +1576,7 @@ export function TideConversationThread({
   showInlineRetries?: boolean
   planApproveTargetMode?: string
   onOpenPlan?: (planId: string) => void
+  onOpenPreview?: (previewId: string, url?: string) => void
   onTopUp?: () => void
   emptyLabel?: string
 }) {
@@ -1570,7 +1652,6 @@ export function TideConversationThread({
     !state.streamingMessageId &&
     !state.activeReasoningId
 
-  const previews = Object.values(state.previews)
   const widgets = Object.values(state.widgets)
 
   if (state.timeline.length === 0 && state.status === 'idle') {
@@ -1721,6 +1802,7 @@ export function TideConversationThread({
               turnEndedAt={seg.turnEndedAt}
               planApproveTargetMode={planApproveTargetMode}
               onOpenPlan={onOpenPlan}
+              onOpenPreview={onOpenPreview}
               onTopUp={onTopUp}
               onApprove={approve}
               onApproveAlways={approveAlways}
@@ -1735,31 +1817,6 @@ export function TideConversationThread({
         {widgets.length > 0 ? (
           <TideWidgetSlot store={activeStore} forwardActionsAsMessages />
         ) : null}
-
-        {previews.map((preview) => (
-          <div
-            key={preview.id}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs"
-          >
-            <div className="flex items-center gap-2">
-              <Badge variant="blue" size="sm">
-                {preview.status ?? 'preview'}
-              </Badge>
-              <span className="font-mono text-foreground">{preview.url ?? preview.id}</span>
-            </div>
-            {preview.url ? (
-              <a
-                href={preview.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                <span>Open preview</span>
-                <ExternalLink className="size-3.5" aria-hidden />
-              </a>
-            ) : null}
-          </div>
-        ))}
 
         {showThinkingDots ? (
           <TideTurnLoader

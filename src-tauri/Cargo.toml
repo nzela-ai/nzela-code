@@ -1,6 +1,6 @@
 [package]
 name = "nzela-code"
-version = "0.1.4"
+version = "0.1.5"
 description = "Nzela Code, the coding agent of Nzela"
 authors = ["Nzela"]
 license = "Apache-2.0"

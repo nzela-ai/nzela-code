@@ -1003,6 +1003,13 @@ export type TideTimelineItem =
     }
   | {
       id: string
+      kind: 'preview'
+      previewId: string
+      at: string
+      seq?: number
+    }
+  | {
+      id: string
       kind: 'compaction'
       status: 'running' | 'completed' | 'cancelled'
       at: string
