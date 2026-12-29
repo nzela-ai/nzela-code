@@ -901,6 +901,75 @@ function mergeIntervals(intervals: Array<[number, number]>): number {
   return total
 }
 
+export function computeTurnLiveTiming(
+  visibleItems: readonly AgentItem[],
+  state: TideRuntimeState,
+  turnStartedAt?: string,
+  isTurnRunning?: boolean,
+): { liveOriginMs?: number; liveFrozenSec?: number } {
+  if (!isTurnRunning) return {}
+
+  let earliestItemMs: number | null = null
+  let earliestPendingMs: number | null = null
+  const pauseIntervals: Array<[number, number]> = []
+
+  const trackMs = (ms: number | null) => {
+    if (ms === null) return
+    if (earliestItemMs === null || ms < earliestItemMs) earliestItemMs = ms
+  }
+
+  for (const entry of visibleItems) {
+    trackMs(parseIsoMs(entry.at))
+    if (entry.kind === 'tool_call') {
+      const call = state.toolCalls[entry.callId]
+      if (call) trackMs(parseIsoMs(call.executedAt ?? call.startedAt))
+    } else if (entry.kind === 'subagent') {
+      const sub = state.subagents[entry.runId]
+      if (sub) trackMs(parseIsoMs(sub.startedAt))
+    } else if (entry.kind === 'reasoning') {
+      const block = state.reasoningBlocks[entry.reasoningId]
+      trackMs(parseIsoMs(block?.startedAt))
+    } else if (entry.kind === 'approval') {
+      const ap = state.approvals[entry.approvalId]
+      if (!ap || ap.kind === 'client_tool' || ap.kind === 'mode_switch') continue
+      const reqMs = parseIsoMs(ap.requestedAt)
+      const resMs = parseIsoMs(ap.resolvedAt)
+      trackMs(reqMs)
+      if (ap.status === 'pending' && reqMs !== null) {
+        if (earliestPendingMs === null || reqMs < earliestPendingMs) {
+          earliestPendingMs = reqMs
+        }
+      } else if (reqMs !== null && resMs !== null && resMs > reqMs) {
+        pauseIntervals.push([reqMs, resMs])
+      }
+    }
+  }
+
+  const startMs = parseIsoMs(turnStartedAt) ?? earliestItemMs
+  if (startMs === null) return {}
+
+  if (earliestPendingMs !== null && earliestPendingMs >= startMs) {
+    const clamped: Array<[number, number]> = []
+    for (const [pStart, pEnd] of pauseIntervals) {
+      const cs = Math.max(startMs, pStart)
+      const ce = Math.min(earliestPendingMs, pEnd)
+      if (ce > cs) clamped.push([cs, ce])
+    }
+    const pausedMs = mergeIntervals(clamped)
+    return {
+      liveFrozenSec: Math.max(0, (earliestPendingMs - startMs - pausedMs) / 1000),
+    }
+  }
+
+  const clamped: Array<[number, number]> = []
+  for (const [pStart, pEnd] of pauseIntervals) {
+    const cs = Math.max(startMs, pStart)
+    if (pEnd > cs) clamped.push([cs, pEnd])
+  }
+  const pausedMs = mergeIntervals(clamped)
+  return { liveOriginMs: startMs + pausedMs }
+}
+
 export function computeTurnActiveDurationSec(
   visibleItems: readonly AgentItem[],
   state: TideRuntimeState,
@@ -1310,6 +1379,12 @@ export function TideAgentTurnItems({
       turnEndedAt,
       rollupRunning,
     )
+    const { liveOriginMs, liveFrozenSec } = computeTurnLiveTiming(
+      visibleItems,
+      state,
+      turnStartedAt,
+      rollupRunning,
+    )
 
     return {
       leadingItems,
@@ -1323,6 +1398,8 @@ export function TideAgentTurnItems({
       files,
       stepCount,
       durationSec,
+      liveOriginMs,
+      liveFrozenSec,
       activitySummary,
       activeLabel: resolvedActiveLabel,
       hasToolError,
@@ -1404,6 +1481,8 @@ export function TideAgentTurnItems({
           activitySummary={rollupData.activitySummary}
           stepCount={rollupData.stepCount}
           durationSec={rollupData.durationSec}
+          liveOriginMs={rollupData.liveOriginMs}
+          liveFrozenSec={rollupData.liveFrozenSec}
           files={rollupData.files}
           defaultOpen={false}
           locale={locale}

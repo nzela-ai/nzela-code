@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Ban,
@@ -212,6 +212,53 @@ function formatDurationShort(sec?: number): string | null {
   const mins = Math.floor(totalRounded / 60)
   const rem = totalRounded - mins * 60
   return rem > 0 ? `${String(mins)}m ${String(rem)}s` : `${String(mins)}m`
+}
+
+function formatLiveElapsed(sec: number): string {
+  const total = Math.max(0, Math.floor(sec))
+  if (total < 60) return `${String(total)}s`
+  const mins = Math.floor(total / 60)
+  const rem = total - mins * 60
+  return `${String(mins)}m ${String(rem).padStart(2, '0')}s`
+}
+
+function LiveTurnTimer({
+  originMs,
+  frozenSec,
+}: {
+  originMs?: number
+  frozenSec?: number
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (frozenSec !== undefined || originMs === undefined) return
+    setNowMs(Date.now())
+    const timerId = window.setInterval(() => {
+      setNowMs(Date.now())
+    }, 1000)
+    return () => {
+      window.clearInterval(timerId)
+    }
+  }, [frozenSec, originMs])
+
+  const sec =
+    frozenSec !== undefined
+      ? frozenSec
+      : originMs !== undefined
+        ? Math.max(0, (nowMs - originMs) / 1000)
+        : undefined
+
+  if (sec === undefined || !Number.isFinite(sec)) return null
+
+  return (
+    <span
+      data-slot="turn-live-timer"
+      className="shrink-0 font-normal text-muted-foreground tabular-nums"
+    >
+      {`· ${formatLiveElapsed(sec)}`}
+    </span>
+  )
 }
 
 /**
@@ -717,6 +764,8 @@ export function AgentTurnRollup({
   activitySummary,
   stepCount,
   durationSec,
+  liveOriginMs,
+  liveFrozenSec,
   files = [],
   defaultOpen = false,
   locale,
@@ -730,6 +779,8 @@ export function AgentTurnRollup({
   activitySummary?: string
   stepCount: number
   durationSec?: number
+  liveOriginMs?: number
+  liveFrozenSec?: number
   files?: readonly AgentDiffFileEntry[]
   defaultOpen?: boolean
   locale?: string
@@ -738,6 +789,15 @@ export function AgentTurnRollup({
 }) {
   const isFr = locale?.startsWith('fr') ?? false
   const [open, setOpen] = useState(defaultOpen)
+  const fallbackOriginRef = useRef<number | undefined>(undefined)
+  if (running) {
+    if (fallbackOriginRef.current === undefined) {
+      fallbackOriginRef.current = Date.now()
+    }
+  } else {
+    fallbackOriginRef.current = undefined
+  }
+  const effectiveOriginMs = liveOriginMs ?? (running ? fallbackOriginRef.current : undefined)
   const fileSummary = useMemo(() => summarizeFileChanges(files, locale), [files, locale])
   const durLabel = formatDurationShort(durationSec)
 
@@ -797,13 +857,16 @@ export function AgentTurnRollup({
             />
           )}
 
-          <span className="min-w-0 truncate text-foreground/90">
+          <span className="flex min-w-0 items-center gap-1.5 text-foreground/90">
             {running ? (
-              <span className="font-medium">
-                <TextShimmer duration={1.35}>{liveHeadline}</TextShimmer>
-              </span>
+              <>
+                <span className="min-w-0 truncate font-medium">
+                  <TextShimmer duration={1.35}>{liveHeadline}</TextShimmer>
+                </span>
+                <LiveTurnTimer originMs={effectiveOriginMs} frozenSec={liveFrozenSec} />
+              </>
             ) : (
-              <span className="font-medium">{settledHeadline}</span>
+              <span className="min-w-0 truncate font-medium">{settledHeadline}</span>
             )}
           </span>
         </span>
