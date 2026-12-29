@@ -1434,6 +1434,8 @@ export class TideRuntimeStore {
   private reloadAbort: AbortController | null = null
   private lastConversationsQuery: string | undefined
   private lastSubmittedPrompt: { text: string; options?: TideSendMessageOptions } | null = null
+  private cancelledQueueIds = new Set<string>()
+  private pendingOptimisticQueue = new Map<string, TideQueueItem>()
 
   constructor(options: TideRuntimeStoreOptions) {
     this.transport = options.transport
@@ -1488,6 +1490,34 @@ export class TideRuntimeStore {
   }
 
   private setState(next: TideRuntimeState) {
+    if (next.conversationId !== this.state.conversationId) {
+      this.cancelledQueueIds.clear()
+      this.pendingOptimisticQueue.clear()
+    } else if (this.cancelledQueueIds.size > 0 || this.pendingOptimisticQueue.size > 0) {
+      let adjusted = next.queue.filter(
+        (item) =>
+          !this.cancelledQueueIds.has(item.id) &&
+          !(item.client_message_id && this.cancelledQueueIds.has(item.client_message_id)),
+      )
+      for (const [cid, optItem] of this.pendingOptimisticQueue.entries()) {
+        if (this.cancelledQueueIds.has(cid)) continue
+        const present = adjusted.some(
+          (item) => item.id === cid || item.client_message_id === cid,
+        )
+        if (!present) {
+          adjusted = [...adjusted, optItem]
+        }
+      }
+      if (
+        adjusted.length !== next.queue.length ||
+        adjusted.some((item, idx) => item !== next.queue[idx])
+      ) {
+        next = {
+          ...next,
+          queue: adjusted.map((item, idx) => ({ ...item, position: idx + 1 })),
+        }
+      }
+    }
     const prevUnread = this.state.unreadConversations
     const prevAgent = this.state.agent
     this.state = next
@@ -2131,6 +2161,7 @@ export class TideRuntimeStore {
           attachment_count: uploaded.length > 0 ? uploaded.length : undefined,
           created_at: new Date().toISOString(),
         }
+        this.pendingOptimisticQueue.set(clientMessageId, nextEntry)
         this.setState({
           ...this.state,
           agent,
@@ -2232,11 +2263,15 @@ export class TideRuntimeStore {
             turnController.signal,
           )
         } else {
-          await this.transport.postMessage(
-            conversationId,
-            postInput,
-            turnController?.signal,
-          )
+          try {
+            await this.transport.postMessage(
+              conversationId,
+              postInput,
+              turnController?.signal,
+            )
+          } finally {
+            this.pendingOptimisticQueue.delete(clientMessageId)
+          }
           turnAcceptedByServer = true
           if (turnController?.signal.aborted) return
           if (!wasRunning) {
@@ -3430,6 +3465,16 @@ export class TideRuntimeStore {
 
   cancelQueuedMessage = async (entryId: string): Promise<void> => {
     const id = this.state.conversationId
+    const target = this.state.queue.find(
+      (item) => item.id === entryId || item.client_message_id === entryId,
+    )
+    const tombstones = [entryId, target?.id, target?.client_message_id].filter(
+      (val): val is string => Boolean(val),
+    )
+    for (const key of tombstones) {
+      this.cancelledQueueIds.add(key)
+      this.pendingOptimisticQueue.delete(key)
+    }
     this.setState({
       ...this.state,
       queue: this.state.queue
@@ -3440,6 +3485,9 @@ export class TideRuntimeStore {
     try {
       await this.transport.deleteQueueEntry(id, entryId)
     } catch {
+      for (const key of tombstones) {
+        this.cancelledQueueIds.delete(key)
+      }
       void this.refreshQueue(id)
     }
   }

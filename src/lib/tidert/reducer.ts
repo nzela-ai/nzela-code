@@ -1378,7 +1378,11 @@ export function applyConversationMetadata(
     previews: conv.previews
       ? { ...state.previews, ...normalizePreviews(conv.previews) }
       : state.previews,
-    queue: conv.queue ?? state.queue,
+    queue: Array.isArray(conv.queue)
+      ? conv.queue
+      : Array.isArray(conv.pending_approvals)
+        ? []
+        : state.queue,
     approvals: nextApprovals,
     approvalOrder: nextApprovalOrder,
     activeRetry:
