@@ -16,6 +16,37 @@ export type SlidingTabsIndicator = 'pill' | 'underline'
 export type SlidingTabsIcons = 'active' | 'all'
 
 const UNDERLINE_HEIGHT = 2
+const EPSILON = 0.05
+
+function sameNumber(a: number, b: number): boolean {
+  return Math.abs(a - b) < EPSILON
+}
+
+function samePill(a: Pill | null, b: Pill): boolean {
+  if (!a) return false
+  return (
+    sameNumber(a.x, b.x) &&
+    sameNumber(a.width, b.width) &&
+    sameNumber(a.y, b.y) &&
+    sameNumber(a.height, b.height)
+  )
+}
+
+function sameLabels<T extends string>(
+  a: Partial<Record<T, Span>>,
+  b: Partial<Record<T, Span>>,
+  tabs: Tab<T>[],
+): boolean {
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  return tabs.every((tab) => {
+    const prev = a[tab.id]
+    const next = b[tab.id]
+    if (!prev || !next) return prev === next
+    return sameNumber(prev.left, next.left) && sameNumber(prev.width, next.width)
+  })
+}
 
 export function SlidingTabs<T extends string>({
   tabs,
@@ -61,22 +92,58 @@ export function SlidingTabs<T extends string>({
     const from = slots.map((slot) => getComputedStyle(slot).width)
     for (const slot of slots) slot.style.transition = 'none'
 
-    setPill({
-      x: tab.offsetLeft,
-      width: tab.offsetWidth,
-      y: tab.offsetTop,
-      height: tab.offsetHeight,
-    })
-    const next: Partial<Record<T, Span>> = {}
+    const rootRect = root.getBoundingClientRect()
+    const rawScaleX = root.offsetWidth > 0 ? rootRect.width / root.offsetWidth : 1
+    const rawScaleY = root.offsetHeight > 0 ? rootRect.height / root.offsetHeight : 1
+    const scaleX = rawScaleX > 0 && Math.abs(rawScaleX - 1) > 0.02 ? rawScaleX : 1
+    const scaleY = rawScaleY > 0 && Math.abs(rawScaleY - 1) > 0.02 ? rawScaleY : 1
+    const scrollLeft = root.scrollLeft
+    const scrollTop = root.scrollTop
+    const borderLeft = root.clientLeft
+    const borderTop = root.clientTop
+
+    const measureBox = (el: HTMLElement) => {
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 0 && rootRect.width > 0) {
+        return {
+          x: (rect.left - rootRect.left) / scaleX + scrollLeft - borderLeft,
+          y: (rect.top - rootRect.top) / scaleY + scrollTop - borderTop,
+          width: rect.width / scaleX,
+          height: rect.height / scaleY,
+        }
+      }
+      return {
+        x: el.offsetLeft,
+        y: el.offsetTop,
+        width: el.offsetWidth,
+        height: el.offsetHeight,
+      }
+    }
+
+    const nextPill = measureBox(tab)
+    setPill((current) => (samePill(current, nextPill) ? current : nextPill))
+
+    const nextLabels: Partial<Record<T, Span>> = {}
     for (const each of tabs) {
       const button = refs.current[each.id]
       const label = labelRefs.current[each.id]
 
       if (button && label) {
-        next[each.id] = { left: button.offsetLeft + label.offsetLeft, width: label.offsetWidth }
+        const labelRect = label.getBoundingClientRect()
+        if (labelRect.width > 0 && rootRect.width > 0) {
+          nextLabels[each.id] = {
+            left: (labelRect.left - rootRect.left) / scaleX + scrollLeft - borderLeft,
+            width: labelRect.width / scaleX,
+          }
+        } else {
+          nextLabels[each.id] = {
+            left: button.offsetLeft + label.offsetLeft,
+            width: label.offsetWidth,
+          }
+        }
       }
     }
-    setLabels(next)
+    setLabels((current) => (sameLabels(current, nextLabels, tabs) ? current : nextLabels))
 
     for (const [index, slot] of slots.entries()) slot.style.width = from[index] ?? ''
     void root.offsetWidth
@@ -102,7 +169,27 @@ export function SlidingTabs<T extends string>({
 
   useLayoutEffect(() => {
     place()
-  }, [value, indicator, icons, iconWidths])
+  }, [tabs, value, indicator, icons, iconWidths, className, tabClassName])
+
+  useLayoutEffect(() => {
+    const root = track.current
+    if (!root || typeof ResizeObserver === 'undefined') return
+
+    const observer = new ResizeObserver(() => {
+      place()
+    })
+    observer.observe(root)
+    for (const tab of tabs) {
+      const button = refs.current[tab.id]
+      const label = labelRefs.current[tab.id]
+      if (button) observer.observe(button)
+      if (label) observer.observe(label)
+    }
+
+    return () => {
+      observer.disconnect()
+    }
+  }, [tabs, value, indicator, icons])
 
   useLayoutEffect(() => {
     let canceled = false
@@ -126,11 +213,11 @@ export function SlidingTabs<T extends string>({
             top: pill.y + pill.height - UNDERLINE_HEIGHT,
             height: UNDERLINE_HEIGHT,
           }
-        : { x: pill.x + 1, width: pill.width - 2, top: pill.y + 1, height: pill.height - 2 }
+        : { x: pill.x, width: pill.width, top: pill.y, height: pill.height }
 
   const activeClip = (id: T) => {
     const label = labels[id]
-    if (!bar || !label) return undefined
+    if (!bar || !label) return 'inset(0 100% 0 100%)'
 
     return `inset(0 ${label.left + label.width - (bar.x + bar.width)}px 0 ${bar.x - label.left}px)`
   }
@@ -161,11 +248,11 @@ export function SlidingTabs<T extends string>({
     ) : null
 
   return (
-
     <div
       ref={track}
+      onScroll={() => place()}
       className={cn(
-        'relative inline-flex items-center text-xs',
+        'relative inline-flex max-w-full items-center overflow-x-auto overflow-y-hidden text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         indicator === 'pill' ? 'rounded-full bg-muted p-0.5' : 'gap-1 border-b border-border',
         className,
       )}
@@ -197,8 +284,7 @@ export function SlidingTabs<T extends string>({
           }}
           onClick={() => onChange(tab.id)}
           className={cn(
-            'relative z-10 flex-none cursor-pointer rounded-full px-2.5 py-1 font-medium whitespace-nowrap text-muted-foreground transition-[transform,color,box-shadow] duration-150 ease-out hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:not-data-current:scale-[0.985] motion-reduce:transition-none motion-reduce:active:scale-100',
-
+            'relative z-10 flex-none cursor-pointer rounded-full px-2.5 py-1 font-medium whitespace-nowrap text-muted-foreground transition-[color,box-shadow] duration-150 ease-out hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none motion-reduce:transition-none',
             raised && 'text-foreground/80 dark:text-muted-foreground',
             tabClassName,
           )}
@@ -217,7 +303,7 @@ export function SlidingTabs<T extends string>({
               <span
                 aria-hidden
                 className={cn(
-                  'sliding-tab-active-label pointer-events-none col-start-1 row-start-1',
+                  'sliding-tab-active-label pointer-events-none col-start-1 row-start-1 select-none',
                   tab.icon && 'flex items-center',
                   activeTabClassName ??
                     (raised

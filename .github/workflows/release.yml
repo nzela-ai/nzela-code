@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.1.5)'
+        description: 'Release version (e.g. 0.1.6)'
         required: true
-        default: '0.1.5'
+        default: '0.1.6'
       tidert_ref:
         description: 'Git branch or tag of tidert/tidert for bundled tided'
         required: true

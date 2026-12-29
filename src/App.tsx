@@ -675,7 +675,7 @@ function TideCodeStudioShell({
         <SlidingTabs
           value={effectiveRightTab}
           onChange={setRightTab}
-          tabClassName="px-1.5 py-1 text-xs"
+          tabClassName="px-2.5 py-1 text-xs"
           tabs={[
             {
               id: 'diff',
