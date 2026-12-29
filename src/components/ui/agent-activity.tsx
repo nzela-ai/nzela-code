@@ -470,17 +470,13 @@ export function AgentWorkGroup({
       className="w-full"
     >
       <CollapsibleTrigger className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
-        {hasError && !hasRunning ? (
-          <AlertCircle className="size-3.5 shrink-0 text-destructive" aria-hidden />
-        ) : (
-          <ChevronRight
-            className={cn(
-              'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
-              open && 'rotate-90',
-            )}
-            aria-hidden
-          />
-        )}
+        <ChevronRight
+          className={cn(
+            'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+            open && 'rotate-90',
+          )}
+          aria-hidden
+        />
 
         <Layers className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
 
@@ -831,17 +827,13 @@ export function AgentTurnRollup({
     >
       <CollapsibleTrigger className="group flex w-full min-w-0 cursor-pointer items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors outline-none hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-ring/50">
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          {hasError && !running ? (
-            <AlertCircle className="size-3.5 shrink-0 text-destructive" aria-hidden />
-          ) : (
-            <ChevronRight
-              className={cn(
-                'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
-                open && 'rotate-90',
-              )}
-              aria-hidden
-            />
-          )}
+          <ChevronRight
+            className={cn(
+              'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+              open && 'rotate-90',
+            )}
+            aria-hidden
+          />
 
           <span className="min-w-0 truncate text-foreground/90">
             {running ? (
@@ -874,16 +866,6 @@ export function AgentTurnRollup({
             <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
               {durLabel}
             </span>
-          ) : null}
-
-          {hasError && !running ? (
-            <ChevronRight
-              className={cn(
-                'size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150',
-                open && 'rotate-90',
-              )}
-              aria-hidden
-            />
           ) : null}
         </span>
       </CollapsibleTrigger>
