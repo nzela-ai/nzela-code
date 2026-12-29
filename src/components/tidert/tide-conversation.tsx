@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 
 import { TideApprovalItem } from '@/components/tidert/tide-approval-card'
-import { normalizeLocalPreviewUrl, openExternalUrl } from '@/lib/platform'
+import { normalizeLocalPreviewUrl, openExternalUrl } from '@/lib/tidert/url'
 import { TideConnectApprovalCard } from '@/components/tidert/tide-connectors'
 import { TidePlanArtifactCard } from '@/components/tidert/tide-plan-card'
 import { useTideRuntime } from '@/components/tidert/tide-provider'

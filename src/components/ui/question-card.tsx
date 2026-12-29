@@ -240,7 +240,12 @@ export function QuestionCard({
   }, [turning, turns])
 
   const pick = (index: number) => {
+    const isFreeform = Boolean(question?.options[index]?.freeform)
     if (picked[at] === index) {
+      if (isFreeform) {
+        fields.current[at]?.focus()
+        return
+      }
       setPicked((all) => {
         const rest = { ...all }
         delete rest[at]
@@ -249,8 +254,7 @@ export function QuestionCard({
       return
     }
     setPicked((all) => ({ ...all, [at]: index }))
-    if (question?.options[index]?.freeform) {
-
+    if (isFreeform) {
       window.setTimeout(() => fields.current[at]?.focus(), 0)
     }
   }
@@ -272,12 +276,12 @@ export function QuestionCard({
     )
   }
 
-  const state = useRef({ question, submit })
-  state.current = { question, submit }
+  const state = useRef({ question, submit, pick })
+  state.current = { question, submit, pick }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const { question: current, submit: send } = state.current
+      const { question: current, submit: send, pick: selectOption } = state.current
       if (!current) return
 
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -287,7 +291,13 @@ export function QuestionCard({
       }
 
       const target = event.target
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return
 
       const letter = /^[a-z]$/i.test(event.key)
@@ -298,7 +308,7 @@ export function QuestionCard({
       const index = letter === undefined ? -1 : KEYS.indexOf(letter)
       if (index >= 0 && index < current.options.length) {
         event.preventDefault()
-        pick(index)
+        selectOption(index)
       }
     }
 
@@ -402,55 +412,114 @@ export function QuestionCard({
 
                     return (
                       <li key={option.label}>
-
-                        <button
-                          type="button"
-                          aria-pressed={active}
-                          onClick={(event) => {
-
-                            if (active && event.target instanceof HTMLInputElement) return
-                            pick(index)
-                          }}
-                          className={cn(
-                            'flex w-full cursor-pointer items-center gap-3 rounded-lg border px-2.5 py-2 text-start transition-ring outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
-                            active
-                              ? 'border-border bg-foreground/5'
-                              : 'border-transparent hover:bg-foreground/5',
-                          )}
-                        >
-
-                          <span
-                            aria-hidden
+                        {option.freeform ? (
+                          <div
+                            role="group"
+                            onClick={(event) => {
+                              if (picked[qIndex] !== index) {
+                                setPicked((all) => ({ ...all, [qIndex]: index }))
+                              }
+                              if (!(event.target instanceof HTMLInputElement)) {
+                                fields.current[qIndex]?.focus()
+                              }
+                            }}
                             className={cn(
-                              't-raise t-label pointer-events-none relative isolate flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-medium tabular-nums before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-[inherit] before:border before:border-transparent',
+                              'flex w-full cursor-text items-center gap-3 rounded-lg border px-2.5 py-2 text-start transition-ring outline-none focus-within:ring-2 focus-within:ring-ring motion-reduce:transition-none',
                               active
-                                ? 't-raise-primary text-primary-foreground'
-                                : 't-raise-secondary text-muted-foreground dark:before:opacity-50',
+                                ? 'border-border bg-foreground/5'
+                                : 'border-transparent hover:bg-foreground/5',
                             )}
                           >
-                            {key}
-                          </span>
-
-                          {option.freeform ? (
+                            <span
+                              aria-hidden
+                              className={cn(
+                                't-raise t-label pointer-events-none relative isolate flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-medium tabular-nums before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-[inherit] before:border before:border-transparent',
+                                active
+                                  ? 't-raise-primary text-primary-foreground'
+                                  : 't-raise-secondary text-muted-foreground dark:before:opacity-50',
+                              )}
+                            >
+                              {key}
+                            </span>
 
                             <input
+                              type="text"
                               ref={(node) => {
                                 fields.current[qIndex] = node
                               }}
                               value={typed[qIndex] ?? ''}
-
-                              dir={typed[qIndex] ? 'auto' : undefined}
-                              readOnly={!active}
+                              dir="auto"
                               placeholder={option.label}
-                              onChange={(event) => {
-                                setTyped((all) => ({ ...all, [qIndex]: event.target.value }))
+                              onFocus={() => {
+                                setPicked((all) =>
+                                  all[qIndex] === index ? all : { ...all, [qIndex]: index },
+                                )
                               }}
-                              className="w-full cursor-[inherit] bg-transparent text-[0.9375rem] outline-none placeholder:text-muted-foreground"
+                              onChange={(event) => {
+                                const val = event.target.value
+                                setTyped((all) => ({ ...all, [qIndex]: val }))
+                                setPicked((all) =>
+                                  all[qIndex] === index ? all : { ...all, [qIndex]: index },
+                                )
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing) return
+                                if (event.key === ' ') {
+                                  event.stopPropagation()
+                                  return
+                                }
+                                if (event.key === 'Enter' && !event.shiftKey) {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  if ((typed[qIndex]?.trim() ?? '') !== '') {
+                                    if (at < questions.length - 1) {
+                                      go(1)
+                                    } else {
+                                      onSubmitAnswers?.(
+                                        questions.map((e, i) => {
+                                          const c = i === qIndex ? index : picked[i]
+                                          if (c === undefined) return ''
+                                          return e.options[c]?.freeform
+                                            ? (typed[i] ?? '')
+                                            : (e.options[c]?.label ?? '')
+                                        }),
+                                      )
+                                    }
+                                  }
+                                }
+                              }}
+                              className="w-full bg-transparent text-[0.9375rem] outline-none placeholder:text-muted-foreground"
                             />
-                          ) : (
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              pick(index)
+                            }}
+                            className={cn(
+                              'flex w-full cursor-pointer items-center gap-3 rounded-lg border px-2.5 py-2 text-start transition-ring outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+                              active
+                                ? 'border-border bg-foreground/5'
+                                : 'border-transparent hover:bg-foreground/5',
+                            )}
+                          >
+                            <span
+                              aria-hidden
+                              className={cn(
+                                't-raise t-label pointer-events-none relative isolate flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-medium tabular-nums before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-[inherit] before:border before:border-transparent',
+                                active
+                                  ? 't-raise-primary text-primary-foreground'
+                                  : 't-raise-secondary text-muted-foreground dark:before:opacity-50',
+                              )}
+                            >
+                              {key}
+                            </span>
+
                             <span className="text-[0.9375rem]">{option.label}</span>
-                          )}
-                        </button>
+                          </button>
+                        )}
                       </li>
                     )
                   })}

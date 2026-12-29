@@ -755,17 +755,23 @@ export function AgentTurnRollup({
     if (interrupted && !running) {
       parts.push(isFr ? 'Interrompu' : 'Stopped')
     }
-    parts.push(stepLabel)
-    if (activitySummary && files.length === 0) {
+    if (activitySummary) {
       parts.push(activitySummary)
     }
     if (durLabel) {
+      if (parts.length === 0) {
+        return isFr ? `Exécuté en ${durLabel}` : `Worked for ${durLabel}`
+      }
       parts.push(durLabel)
     }
+    if (parts.length === 0) {
+      return isFr ? 'Exécution terminée' : 'Completed'
+    }
     return parts.join(' · ')
-  }, [activitySummary, durLabel, files.length, interrupted, isFr, running, stepLabel])
+  }, [activitySummary, durLabel, interrupted, isFr, running])
 
-  const liveHeadline = activeLabel || activitySummary || stepLabel
+  const liveHeadline =
+    activeLabel || activitySummary || (isFr ? 'Exécution en cours…' : 'Working…')
 
   return (
     <Collapsible
@@ -800,15 +806,9 @@ export function AgentTurnRollup({
               <span className="font-medium">{settledHeadline}</span>
             )}
           </span>
-
-          {running && stepCount > 0 ? (
-            <span className="hidden shrink-0 text-[11px] text-muted-foreground tabular-nums sm:inline">
-              {`· ${stepLabel}`}
-            </span>
-          ) : null}
         </span>
 
-        <span className="flex shrink-0 items-center gap-2">
+        <span className="ms-auto flex shrink-0 items-center gap-2">
           {files.length > 0 ? (
             <span className="inline-flex items-center gap-1.5 rounded-md bg-muted/65 px-2 py-0.5 text-[11px]">
               <FileDiff className="size-3 shrink-0 text-muted-foreground" aria-hidden />
@@ -819,6 +819,12 @@ export function AgentTurnRollup({
                   <span className="text-rose-500">{`-${String(fileSummary.deletions)}`}</span>
                 </span>
               ) : null}
+            </span>
+          ) : null}
+
+          {stepCount > 0 ? (
+            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+              {stepLabel}
             </span>
           ) : null}
 

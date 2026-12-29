@@ -30,7 +30,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { SlidingTabs } from '@/components/ui/sliding-tabs'
 import { Textarea } from '@/components/ui/textarea'
 import type { TideRuntimeStore } from '@/lib/tidert/client'
-import { normalizeLocalPreviewUrl, openExternalUrl } from '@/lib/platform'
+import { normalizeLocalPreviewUrl, openExternalUrl } from '@/lib/tidert/url'
 import type { TidePreviewRecord, TideUserSkill } from '@/lib/tidert/types'
 import { cn } from '@/lib/utils'
 

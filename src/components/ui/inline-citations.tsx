@@ -1,8 +1,25 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { openExternalUrl } from '@/lib/platform'
 import { cn } from '@/lib/utils'
+
+function openCitationExternalUrl(url: string) {
+  if (!url || url === '#' || typeof window === 'undefined') return
+  const tauriInvoke = (
+    window as Window & {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
+      }
+    }
+  ).__TAURI_INTERNALS__?.invoke
+  if (typeof tauriInvoke === 'function') {
+    void tauriInvoke('desktop_open_external_url', { url }).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    })
+    return
+  }
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
 import { ArrowLeft, ArrowRight } from "lucide-react"
 
 export type CitationSource = {
@@ -157,7 +174,7 @@ function CitationFrame({ sources, at }: { sources: Array<CitationSource>; at: nu
               onClick={(event) => {
                 if (source.url && source.url !== '#') {
                   event.preventDefault()
-                  void openExternalUrl(source.url)
+                  openCitationExternalUrl(source.url)
                 }
               }}
               className="group/citation -m-1 flex flex-col gap-1.5 rounded-lg p-1 transition-ring outline-none focus-visible:ring-2 focus-visible:ring-ring"
