@@ -1494,10 +1494,16 @@ export function App() {
       headers: { Authorization: `Bearer ${connection.token}` },
     })
       .then(async (res) => {
-        if (cancelled || (res.status !== 401 && res.status !== 403)) return
+        if (cancelled) return
+        let missingAccountSession = false
+        if (res.ok && nzelaUser) {
+          const me = (await res.json().catch(() => null)) as { account_session?: boolean } | null
+          missingAccountSession = me?.account_session === false
+        }
+        if (!missingAccountSession && res.status !== 401 && res.status !== 403) return
         if (nzelaUser) {
           try {
-            if (!isTauriDesktop()) throw new Error('nzela session expired')
+            if (!isTauriDesktop() || missingAccountSession) throw new Error('nzela session expired')
             const token = await desktopNzelaRenew(nzelaUser.id)
             if (cancelled) return
             const next: TideCodeConnectionConfig = { ...connection, token }
@@ -1508,8 +1514,8 @@ export function App() {
             endSession()
             setAuthError(
               connection.locale === 'fr'
-                ? 'Votre session a expiré. Reconnectez-vous avec Nzela.'
-                : 'Your session has expired. Sign in with Nzela again.',
+                ? 'Votre session passerelle Nzela a expiré. Reconnectez-vous en un clic.'
+                : 'Your Nzela gateway session has expired. Sign in with Nzela again.',
             )
           }
           return
