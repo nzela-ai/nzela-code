@@ -919,12 +919,7 @@ function resolveCallLiveLabel(call: TideToolCallRecord, locale?: string): string
 
 function isSubstantiveFinalResponseStream(content: string): boolean {
   const trimmed = content.trim()
-  if (!trimmed) return false
-  if (trimmed.length >= 160) return true
-  if (trimmed.includes('\n\n') || trimmed.includes('```')) return true
-  if (/^#{1,4}\s/m.test(trimmed)) return true
-  if (/^\s*(?:[-*+]|\d+\.)\s/m.test(trimmed)) return true
-  return false
+  return trimmed.length >= 420
 }
 
 const IDLE_GAP_PAUSE_MS = 180_000
@@ -1360,11 +1355,7 @@ export function TideAgentTurnItems({
     )
 
     const finalAssistantItem =
-      !hasPendingForegroundApproval &&
-      trailingCandidate &&
-      (!isTurnRunning || isWritingFinalResponse)
-        ? trailingCandidate
-        : null
+      !isTurnRunning && !hasPendingForegroundApproval ? trailingCandidate : null
 
     type RawBlock =
       | { kind: 'item'; item: AgentItem; isFinalResponse?: boolean }
