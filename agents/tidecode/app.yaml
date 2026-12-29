@@ -3,7 +3,7 @@ schema_version: 1
 app:
   app_id: tidecode
   name: Nzela Code
-  version: "1.4.3"
+  version: "1.4.4"
   category: coding
   description: "The coding agent of Nzela: it plans, writes and reviews code in your projects."
   author: "support@nzela.ai"
@@ -36,6 +36,8 @@ ui:
   thinking:
     visible: true
     collapsed_default: false
+  tool_calls:
+    inject_intent: true
   context_ring:
     enabled: true
     detail: true

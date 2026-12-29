@@ -467,6 +467,7 @@ export type TideToolProgressEvent = TideEventBase & {
   name: string
   tool?: string
   server?: string
+  intent?: string
   status?: string
   detail?: string
   output?: string

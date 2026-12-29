@@ -901,6 +901,25 @@ function mergeIntervals(intervals: Array<[number, number]>): number {
   return total
 }
 
+function resolveCallLiveLabel(call: TideToolCallRecord, locale?: string): string {
+  const explicitIntent =
+    call.intent?.trim() ||
+    (typeof call.arguments?.intent === 'string' ? call.arguments.intent.trim() : '')
+  if (explicitIntent) return explicitIntent
+  const desc = describeToolAction(call, locale)
+  return desc.target ? `${desc.runningVerb} ${desc.target}` : desc.runningVerb
+}
+
+function isSubstantiveFinalResponseStream(content: string): boolean {
+  const trimmed = content.trim()
+  if (!trimmed) return false
+  if (trimmed.length >= 160) return true
+  if (trimmed.includes('\n\n') || trimmed.includes('```')) return true
+  if (/^#{1,4}\s/m.test(trimmed)) return true
+  if (/^\s*(?:[-*+]|\d+\.)\s/m.test(trimmed)) return true
+  return false
+}
+
 export function computeTurnLiveTiming(
   visibleItems: readonly AgentItem[],
   state: TideRuntimeState,
@@ -1207,15 +1226,40 @@ export function TideAgentTurnItems({
         .slice(lastAssistantAfterWorkIdx + 1)
         .some((entry) => entry.kind === 'tool_call' || entry.kind === 'subagent')
 
-    const finalAssistantItem =
-      !isTurnRunning &&
-      !hasPendingForegroundApproval &&
-      lastAssistantAfterWorkIdx !== -1 &&
-      !hasWorkAfterLastAssistant
+    const hasRunningWorkItem = visibleItems.some((entry) => {
+      if (entry.kind === 'tool_call') {
+        return state.toolCalls[entry.callId]?.status === 'running'
+      }
+      if (entry.kind === 'subagent') {
+        const subStatus = state.subagents[entry.runId]?.status
+        return subStatus === 'running' || subStatus === 'queued'
+      }
+      return false
+    })
+
+    const trailingCandidate =
+      lastAssistantAfterWorkIdx !== -1 && !hasWorkAfterLastAssistant
         ? (visibleItems[lastAssistantAfterWorkIdx] as Extract<
             AgentItem,
             { kind: 'assistant_message' }
           >)
+        : null
+
+    const isWritingFinalResponse = Boolean(
+      isTurnRunning &&
+        !hasPendingForegroundApproval &&
+        !hasRunningWorkItem &&
+        trailingCandidate &&
+        lastAssistantAfterWorkIdx === visibleItems.length - 1 &&
+        trailingCandidate.streaming &&
+        isSubstantiveFinalResponseStream(trailingCandidate.content),
+    )
+
+    const finalAssistantItem =
+      !hasPendingForegroundApproval &&
+      trailingCandidate &&
+      (!isTurnRunning || isWritingFinalResponse)
+        ? trailingCandidate
         : null
 
     const leadingItems: AgentItem[] = []
@@ -1299,6 +1343,7 @@ export function TideAgentTurnItems({
     let hasToolError = false
     let hasRunningInsideLoop = false
     let activeLabel = ''
+    let lastWorkLabel = ''
 
     for (const entry of loopItems) {
       if (entry.kind === 'tool_call') {
@@ -1307,9 +1352,11 @@ export function TideAgentTurnItems({
         turnCalls.push(call)
         if (call.status === 'errored') hasToolError = true
         const desc = describeToolAction(call, locale)
+        const liveCallLabel = resolveCallLiveLabel(call, locale)
+        lastWorkLabel = liveCallLabel
         if (call.status === 'running') {
           hasRunningInsideLoop = true
-          activeLabel = desc.target ? `${desc.runningVerb} ${desc.target}` : desc.runningVerb
+          activeLabel = liveCallLabel
         }
         if (desc.isFileMutation && call.status === 'completed') {
           fileMutationCalls.push(call)
@@ -1320,9 +1367,11 @@ export function TideAgentTurnItems({
         subagentCount += 1
         const sub = state.subagents[entry.runId]
         if (sub) {
+          const subLabel = `${sub.agent}: ${sub.task}`
+          lastWorkLabel = subLabel
           if (sub.status === 'running' || sub.status === 'queued') {
             hasRunningInsideLoop = true
-            activeLabel = `${sub.agent}: ${sub.task}`
+            activeLabel = subLabel
           }
           if (sub.status === 'failed') hasToolError = true
         }
@@ -1331,17 +1380,21 @@ export function TideAgentTurnItems({
         const block = state.reasoningBlocks[entry.reasoningId]
         if (block?.streaming) {
           hasRunningInsideLoop = true
-          if (!activeLabel) activeLabel = isFr ? 'Réflexion en cours…' : 'Thinking…'
+          if (!activeLabel && !lastWorkLabel) {
+            activeLabel = isFr ? 'Réflexion en cours…' : 'Thinking…'
+          }
         }
       } else if (entry.kind === 'compaction') {
         if (entry.status === 'running') {
           hasRunningInsideLoop = true
           activeLabel = isFr ? 'Compactage du contexte…' : 'Compacting context…'
         }
-      } else if (entry.kind === 'assistant_message' && entry.streaming) {
-        hasRunningInsideLoop = true
-        activeLabel = isFr ? 'Rédaction en cours…' : 'Writing response…'
       }
+    }
+
+    if (isWritingFinalResponse) {
+      hasRunningInsideLoop = true
+      activeLabel = isFr ? 'Rédaction en cours…' : 'Writing response…'
     }
 
     if (isCompactingLive) {
@@ -1366,11 +1419,21 @@ export function TideAgentTurnItems({
       isTurnRunning &&
         (showPreToolWorking ||
           hasRunningInsideLoop ||
+          isWritingFinalResponse ||
           (!finalAssistantItem && !hasPendingForegroundApproval)),
     )
     const resolvedActiveLabel =
       activeLabel ||
-      (rollupRunning ? (isFr ? 'Exécution en cours…' : 'Working…') : undefined)
+      lastWorkLabel ||
+      (rollupRunning
+        ? state.discoveryActive
+          ? isFr
+            ? 'Recherche d’outils…'
+            : 'Discovering tools…'
+          : isFr
+            ? 'Réflexion en cours…'
+            : 'Thinking…'
+        : undefined)
 
     const durationSec = computeTurnActiveDurationSec(
       visibleItems,

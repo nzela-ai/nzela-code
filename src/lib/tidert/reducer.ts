@@ -1196,6 +1196,20 @@ export function pruneEmptyAbortedTailTurn(
   }
 }
 
+function finalizeStreamingAssistantTimeline(
+  timeline: readonly TideTimelineItem[],
+): TideTimelineItem[] {
+  let changed = false
+  const next = timeline.map((entry) => {
+    if (entry.kind === 'assistant_message' && entry.streaming) {
+      changed = true
+      return { ...entry, streaming: false }
+    }
+    return entry
+  })
+  return changed ? next : (timeline as TideTimelineItem[])
+}
+
 function finalizeActiveReasoning(state: TideRuntimeState, endedAt?: string): TideRuntimeState {
   if (!state.activeReasoningId) return state
   const current = state.reasoningBlocks[state.activeReasoningId]
@@ -2401,7 +2415,10 @@ function reduceTideEnvelopeInner(
       const exists = Boolean(previous)
       const toolCalls = { ...baseClosed.toolCalls, [event.id]: record }
       const toolOrder = exists ? baseClosed.toolOrder : [...baseClosed.toolOrder, event.id]
-      const cleanTimeline = stripTransientRetries(baseClosed.timeline)
+      let cleanTimeline = stripTransientRetries(baseClosed.timeline)
+      if (!internal && !isSubagentEvent) {
+        cleanTimeline = finalizeStreamingAssistantTimeline(cleanTimeline)
+      }
       const inTimeline = cleanTimeline.some(
         (entry) => entry.kind === 'tool_call' && entry.callId === event.id,
       )
@@ -2447,7 +2464,7 @@ function reduceTideEnvelopeInner(
         name: event.name || previous?.name || 'tool',
         tool: event.tool ?? previous?.tool,
         server: event.server ?? previous?.server,
-        intent: previous?.intent,
+        intent: event.intent ?? previous?.intent,
         arguments: previous?.arguments ?? {},
         status: previous && previous.status !== 'running' ? previous.status : 'running',
         progressOutput: combinedOutput,
@@ -2464,14 +2481,8 @@ function reduceTideEnvelopeInner(
       const toolCalls = { ...baseClosed.toolCalls, [event.id]: updated }
       const toolOrder = previous ? baseClosed.toolOrder : [...baseClosed.toolOrder, event.id]
       let cleanTimeline = stripTransientRetries(baseClosed.timeline)
-      if (!internal && !isSubagentEvent && baseClosed.streamingMessageId) {
-        cleanTimeline = cleanTimeline.map((entry) =>
-          entry.kind === 'assistant_message' &&
-          entry.id === baseClosed.streamingMessageId &&
-          entry.streaming
-            ? { ...entry, streaming: false }
-            : entry,
-        )
+      if (!internal && !isSubagentEvent) {
+        cleanTimeline = finalizeStreamingAssistantTimeline(cleanTimeline)
       }
       const inTimeline = cleanTimeline.some(
         (entry) => entry.kind === 'tool_call' && entry.callId === event.id,
@@ -2491,6 +2502,7 @@ function reduceTideEnvelopeInner(
       return {
         ...baseClosed,
         discoveryActive: internal ? true : baseClosed.discoveryActive,
+        streamingMessageId: !internal && !isSubagentEvent ? null : baseClosed.streamingMessageId,
         toolCalls,
         toolOrder,
         timeline,
