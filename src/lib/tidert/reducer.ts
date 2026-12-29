@@ -27,6 +27,30 @@ import type {
   TideWidgetRecord,
 } from '@/lib/tidert/types'
 
+const RUNTIME_DIRECTIVE_BLOCK_RE =
+  /\s*<\s*tide-(?:directive|protocol)\b[^>]*>[\s\S]*?<\s*\/\s*tide-(?:directive|protocol)\s*>/gi
+const RUNTIME_DIRECTIVE_TRAILING_RE = /\s*<\s*tide-(?:directive|protocol)\b[^>]*>[\s\S]*$/i
+const RUNTIME_RECALLED_BLOCK_RE = /\s*<recalled>\nPassages from earlier[\s\S]*?<\/recalled>\s*/g
+
+export function stripRuntimeDirectives(text: string): string {
+  if (!text || !text.includes('<')) return text
+  const lower = text.toLowerCase()
+  if (
+    !lower.includes('<tide-directive') &&
+    !lower.includes('<tide-protocol') &&
+    !lower.includes('< tide-directive') &&
+    !lower.includes('< tide-protocol') &&
+    !text.includes('<recalled>\nPassages from earlier')
+  ) {
+    return text
+  }
+  return text
+    .replace(RUNTIME_DIRECTIVE_BLOCK_RE, '')
+    .replace(RUNTIME_DIRECTIVE_TRAILING_RE, '')
+    .replace(RUNTIME_RECALLED_BLOCK_RE, '')
+    .replace(/[ \t\r\n]+$/, '')
+}
+
 export function isInternalDiscoveryTool(name: string): boolean {
   const normalized = name.trim().replaceAll('__', '.')
   return (
@@ -1877,31 +1901,37 @@ export function hydrateTideStateFromParts(
           bumpTurnMax(endIso)
           timeline.push({ id: `subagent-${part.run}`, kind: 'subagent', runId: part.run, at })
         } else if (part.type === 'text' && part.text.trim()) {
-          const parsedSeq = Number.parseInt(msg.id, 10)
-          timeline.push({
-            id: `msg-${msg.id}-${String(partIndex)}`,
-            kind: 'assistant_message',
-            content: part.text,
-            streaming: false,
-            at,
-            serverMessageId: msg.id,
-            seq: Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : undefined,
-            from: msg.from,
-          })
+          const cleanPartText = stripRuntimeDirectives(part.text)
+          if (cleanPartText.trim()) {
+            const parsedSeq = Number.parseInt(msg.id, 10)
+            timeline.push({
+              id: `msg-${msg.id}-${String(partIndex)}`,
+              kind: 'assistant_message',
+              content: cleanPartText,
+              streaming: false,
+              at,
+              serverMessageId: msg.id,
+              seq: Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : undefined,
+              from: msg.from,
+            })
+          }
         }
       }
     } else if (msg.content.trim()) {
-      const parsedSeq = Number.parseInt(msg.id, 10)
-      timeline.push({
-        id: `msg-${msg.id}`,
-        kind: 'assistant_message',
-        content: msg.content,
-        streaming: false,
-        at,
-        serverMessageId: msg.id,
-        seq: Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : undefined,
-        from: msg.from,
-      })
+      const cleanMsgContent = stripRuntimeDirectives(msg.content)
+      if (cleanMsgContent.trim()) {
+        const parsedSeq = Number.parseInt(msg.id, 10)
+        timeline.push({
+          id: `msg-${msg.id}`,
+          kind: 'assistant_message',
+          content: cleanMsgContent,
+          streaming: false,
+          at,
+          serverMessageId: msg.id,
+          seq: Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : undefined,
+          from: msg.from,
+        })
+      }
     }
     if (activeCompactedSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCompactedSeq) {
       lastCutoffTimelineLen = timeline.length
@@ -2301,10 +2331,12 @@ function reduceTideEnvelopeInner(
       )
       const timeline = [...cleanTimeline]
       if (existingIndex === -1) {
+        const cleanDelta = stripRuntimeDirectives(event.text)
+        if (!cleanDelta) return baseClosed
         timeline.push({
           id: activeId,
           kind: 'assistant_message',
-          content: event.text,
+          content: cleanDelta,
           streaming: true,
           at: event.at,
         })
@@ -2313,7 +2345,7 @@ function reduceTideEnvelopeInner(
         if (current && current.kind === 'assistant_message') {
           timeline[existingIndex] = {
             ...current,
-            content: current.content + event.text,
+            content: stripRuntimeDirectives(current.content + event.text),
             streaming: true,
           }
         }
@@ -2414,22 +2446,28 @@ function reduceTideEnvelopeInner(
         }
       }
 
+      const cleanContent = stripRuntimeDirectives(event.content)
+
       if (baseClosed.streamingMessageId) {
         const streamIdx = timeline.findIndex(
           (entry) =>
             entry.kind === 'assistant_message' && entry.id === baseClosed.streamingMessageId,
         )
         if (streamIdx !== -1) {
-          const prevEntry = timeline[streamIdx]!
-          timeline[streamIdx] = {
-            id: prevEntry.id,
-            kind: 'assistant_message',
-            content: event.content,
-            streaming: false,
-            at: event.at,
-            serverMessageId: String(event.seq),
-            seq: event.seq,
-            from: event.from,
+          if (!cleanContent.trim()) {
+            timeline.splice(streamIdx, 1)
+          } else {
+            const prevEntry = timeline[streamIdx]!
+            timeline[streamIdx] = {
+              id: prevEntry.id,
+              kind: 'assistant_message',
+              content: cleanContent,
+              streaming: false,
+              at: event.at,
+              serverMessageId: String(event.seq),
+              seq: event.seq,
+              from: event.from,
+            }
           }
           return {
             ...baseClosed,
@@ -2441,16 +2479,18 @@ function reduceTideEnvelopeInner(
         }
       }
 
-      timeline.push({
-        id: `msg-${String(event.seq)}`,
-        kind: 'assistant_message',
-        content: event.content,
-        streaming: false,
-        at: event.at,
-        serverMessageId: String(event.seq),
-        seq: event.seq,
-        from: event.from,
-      })
+      if (cleanContent.trim()) {
+        timeline.push({
+          id: `msg-${String(event.seq)}`,
+          kind: 'assistant_message',
+          content: cleanContent,
+          streaming: false,
+          at: event.at,
+          serverMessageId: String(event.seq),
+          seq: event.seq,
+          from: event.from,
+        })
+      }
       return {
         ...baseClosed,
         reasoningBlocks,
