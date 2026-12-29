@@ -254,9 +254,9 @@ function LiveTurnTimer({
   return (
     <span
       data-slot="turn-live-timer"
-      className="shrink-0 font-normal text-muted-foreground tabular-nums"
+      className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums"
     >
-      {`· ${formatLiveElapsed(sec)}`}
+      {formatLiveElapsed(sec)}
     </span>
   )
 }
@@ -801,15 +801,7 @@ export function AgentTurnRollup({
   const fileSummary = useMemo(() => summarizeFileChanges(files, locale), [files, locale])
   const durLabel = formatDurationShort(durationSec)
 
-  const stepLabel =
-    stepCount > 0
-      ? isFr
-        ? `${String(stepCount)} étape${stepCount > 1 ? 's' : ''}`
-        : `${String(stepCount)} step${stepCount > 1 ? 's' : ''}`
-      : isFr
-        ? 'Exécution'
-        : 'Execution'
-
+  void stepCount
   const settledHeadline = useMemo(() => {
     const parts: string[] = []
     if (interrupted && !running) {
@@ -818,17 +810,11 @@ export function AgentTurnRollup({
     if (activitySummary) {
       parts.push(activitySummary)
     }
-    if (durLabel) {
-      if (parts.length === 0) {
-        return isFr ? `Exécuté en ${durLabel}` : `Worked for ${durLabel}`
-      }
-      parts.push(durLabel)
-    }
     if (parts.length === 0) {
       return isFr ? 'Exécution terminée' : 'Completed'
     }
     return parts.join(' · ')
-  }, [activitySummary, durLabel, interrupted, isFr, running])
+  }, [activitySummary, interrupted, isFr, running])
 
   const liveHeadline =
     activeLabel || activitySummary || (isFr ? 'Exécution en cours…' : 'Working…')
@@ -857,16 +843,13 @@ export function AgentTurnRollup({
             />
           )}
 
-          <span className="flex min-w-0 items-center gap-1.5 text-foreground/90">
+          <span className="min-w-0 truncate text-foreground/90">
             {running ? (
-              <>
-                <span className="min-w-0 truncate font-medium">
-                  <TextShimmer duration={1.35}>{liveHeadline}</TextShimmer>
-                </span>
-                <LiveTurnTimer originMs={effectiveOriginMs} frozenSec={liveFrozenSec} />
-              </>
+              <span className="font-medium">
+                <TextShimmer duration={1.35}>{liveHeadline}</TextShimmer>
+              </span>
             ) : (
-              <span className="min-w-0 truncate font-medium">{settledHeadline}</span>
+              <span className="font-medium">{settledHeadline}</span>
             )}
           </span>
         </span>
@@ -885,9 +868,11 @@ export function AgentTurnRollup({
             </span>
           ) : null}
 
-          {stepCount > 0 ? (
+          {running ? (
+            <LiveTurnTimer originMs={effectiveOriginMs} frozenSec={liveFrozenSec} />
+          ) : durLabel ? (
             <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-              {stepLabel}
+              {durLabel}
             </span>
           ) : null}
 
