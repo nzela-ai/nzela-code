@@ -105,23 +105,78 @@ export function parseStructuredOutput(output?: string): StructuredToolPayload | 
         language: (parsed.language as CodeLanguage | undefined) ?? 'ts',
       }
     }
-    if (
-      (parsed.ui === 'citations' || Array.isArray(parsed.sources)) &&
-      Array.isArray(parsed.sources)
-    ) {
+    if (parsed.ui === 'citations' && Array.isArray(parsed.sources)) {
+      const normalizedSources: CitationSource[] = []
+      for (const raw of parsed.sources as unknown[]) {
+        if (typeof raw === 'string' && raw.trim()) {
+          const url = raw.trim()
+          let host = 'Source'
+          try {
+            host = new URL(url).hostname.replace(/^www\./, '') || 'Source'
+          } catch {
+            // keep fallback
+          }
+          normalizedSources.push({ name: host, title: url, url })
+        } else if (raw && typeof raw === 'object') {
+          const entry = raw as Record<string, unknown>
+          const url = typeof entry.url === 'string' ? entry.url.trim() : ''
+          const title =
+            typeof entry.title === 'string' && entry.title.trim()
+              ? entry.title.trim()
+              : url || 'Source'
+          let fallbackHost = 'Source'
+          if (url) {
+            try {
+              fallbackHost = new URL(url).hostname.replace(/^www\./, '') || 'Source'
+            } catch {
+              // keep fallback
+            }
+          }
+          const name =
+            typeof entry.name === 'string' && entry.name.trim()
+              ? entry.name.trim()
+              : fallbackHost !== 'Source'
+                ? fallbackHost
+                : title
+          const description =
+            typeof entry.description === 'string'
+              ? entry.description
+              : typeof entry.snippet === 'string'
+                ? entry.snippet
+                : undefined
+          const date = typeof entry.date === 'string' ? entry.date : undefined
+          if (url || title) {
+            normalizedSources.push({
+              name,
+              title,
+              url: url || '#',
+              description,
+              date,
+            })
+          }
+        }
+      }
+      if (normalizedSources.length === 0) return null
       return {
         ui: 'citations',
         text: typeof parsed.text === 'string' ? parsed.text : undefined,
-        sources: parsed.sources as CitationSource[],
+        sources: normalizedSources,
       }
     }
-    if (
-      (parsed.ui === 'products' || Array.isArray(parsed.products)) &&
-      Array.isArray(parsed.products)
-    ) {
+    if (parsed.ui === 'products' && Array.isArray(parsed.products)) {
+      const validProducts = (parsed.products as unknown[]).filter(
+        (p): p is Product =>
+          Boolean(
+            p &&
+              typeof p === 'object' &&
+              typeof (p as Record<string, unknown>).name === 'string' &&
+              typeof (p as Record<string, unknown>).price === 'number',
+          ),
+      )
+      if (validProducts.length === 0) return null
       return {
         ui: 'products',
-        products: parsed.products as Product[],
+        products: validProducts,
         locale: typeof parsed.locale === 'string' ? parsed.locale : undefined,
       }
     }

@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { openExternalUrl } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { ArrowLeft, ArrowRight } from "lucide-react"
 
@@ -15,7 +16,57 @@ export type CitationSource = {
   icon?: ReactNode
 }
 
+function normalizeCitationSource(raw: unknown): CitationSource | null {
+  if (typeof raw === 'string' && raw.trim()) {
+    const url = raw.trim()
+    let host = 'Source'
+    try {
+      host = new URL(url).hostname.replace(/^www\./, '') || 'Source'
+    } catch {
+      // ignore invalid URL
+    }
+    return { name: host, title: url, url }
+  }
+  if (!raw || typeof raw !== 'object') return null
+  const entry = raw as Partial<CitationSource> & { snippet?: string }
+  const url = typeof entry.url === 'string' ? entry.url.trim() : ''
+  let host = 'Source'
+  if (url) {
+    try {
+      host = new URL(url).hostname.replace(/^www\./, '') || 'Source'
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const name =
+    typeof entry.name === 'string' && entry.name.trim()
+      ? entry.name.trim()
+      : host !== 'Source'
+        ? host
+        : typeof entry.title === 'string' && entry.title.trim()
+          ? entry.title.trim()
+          : 'Source'
+  const title =
+    typeof entry.title === 'string' && entry.title.trim()
+      ? entry.title.trim()
+      : url || name
+  return {
+    name,
+    title,
+    url: url || '#',
+    description:
+      typeof entry.description === 'string'
+        ? entry.description
+        : typeof entry.snippet === 'string'
+          ? entry.snippet
+          : undefined,
+    date: typeof entry.date === 'string' ? entry.date : undefined,
+    icon: entry.icon,
+  }
+}
+
 function iconFor(url: string) {
+  if (!url || url === '#') return null
   try {
     return `https://icons.duckduckgo.com/ip3/${new URL(url).hostname}.ico`
   } catch {
@@ -25,8 +76,9 @@ function iconFor(url: string) {
 
 function Favicon({ source, className }: { source: CitationSource; className?: string }) {
   const [failed, setFailed] = useState(false)
-  const src = iconFor(source.url)
-  const mark = source.icon ?? (src && !failed ? src : null)
+  const safeName = typeof source?.name === 'string' && source.name.trim() ? source.name.trim() : 'S'
+  const src = iconFor(typeof source?.url === 'string' ? source.url : '')
+  const mark = source?.icon ?? (src && !failed ? src : null)
 
   return (
     <span
@@ -36,8 +88,7 @@ function Favicon({ source, className }: { source: CitationSource; className?: st
         className,
       )}
     >
-
-      {source.name.slice(0, 1).toUpperCase()}
+      {safeName.slice(0, 1).toUpperCase()}
       {mark === null ? null : (
         <span className="absolute inset-0 grid place-items-center bg-white">
           {typeof mark === 'string' ? (
@@ -103,6 +154,12 @@ function CitationFrame({ sources, at }: { sources: Array<CitationSource>; at: nu
               href={source.url}
               target="_blank"
               rel="noreferrer noopener"
+              onClick={(event) => {
+                if (source.url && source.url !== '#') {
+                  event.preventDefault()
+                  void openExternalUrl(source.url)
+                }
+              }}
               className="group/citation -m-1 flex flex-col gap-1.5 rounded-lg p-1 transition-ring outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -138,14 +195,17 @@ function CitationFrame({ sources, at }: { sources: Array<CitationSource>; at: nu
 }
 
 export function Citation({
-  sources,
+  sources: rawSources,
   className,
 }: {
   sources: Array<CitationSource>
   className?: string
 }) {
-
   const [at, setAt] = useState(0)
+
+  const sources = (Array.isArray(rawSources) ? rawSources : [])
+    .map((entry) => normalizeCitationSource(entry))
+    .filter((entry): entry is CitationSource => entry !== null)
 
   const first = sources[0]
   if (!first) return null
