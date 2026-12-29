@@ -1257,6 +1257,26 @@ export function applyConversationMetadata(
         nextApprovalOrder.push(pending.id)
       }
     }
+    if (
+      state.lastSeq === 0 ||
+      (typeof conv.last_seq === 'number' && state.lastSeq >= conv.last_seq)
+    ) {
+      const stillPendingIds = new Set(conv.pending_approvals.map((p) => p.id))
+      for (const [apId, ap] of Object.entries(nextApprovals)) {
+        if (
+          ap.status === 'pending' &&
+          ap.kind !== 'mode_switch' &&
+          ap.kind !== 'client_tool' &&
+          !stillPendingIds.has(apId)
+        ) {
+          nextApprovals[apId] = {
+            ...ap,
+            status: ap.kind === 'question' ? 'answered' : 'approved',
+            resolvedAt: conv.updated_at ?? new Date().toISOString(),
+          }
+        }
+      }
+    }
   }
 
   const convId = conv.id || state.conversationId
@@ -1311,7 +1331,10 @@ export function applyConversationMetadata(
     turnStatus: isRestartedTurn
       ? 'interrupted'
       : (conv.turn_status ?? (mappedStatus === 'running' ? undefined : state.turnStatus)),
-    lastSeq: typeof conv.last_seq === 'number' ? Math.max(state.lastSeq, conv.last_seq) : state.lastSeq,
+    lastSeq:
+      state.lastSeq === 0 && typeof conv.last_seq === 'number'
+        ? conv.last_seq
+        : state.lastSeq,
     contextWindow: conv.context_window
       ? {
           ...state.contextWindow,

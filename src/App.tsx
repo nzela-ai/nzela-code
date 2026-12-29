@@ -242,12 +242,14 @@ function TideCodeStudioShell({
   connection,
   onSaveConnection,
   onSignOut,
+  onActiveSessionChange,
   replayScenario,
   onChangeReplayScenario,
 }: {
   connection: TideCodeConnectionConfig
   onSaveConnection: (next: TideCodeConnectionConfig) => void
   onSignOut: () => void
+  onActiveSessionChange: (conversationId: string | null) => void
   replayScenario: TideScenarioId
   onChangeReplayScenario: (next: TideScenarioId) => void
 }) {
@@ -265,8 +267,15 @@ function TideCodeStudioShell({
 
   useEffect(() => {
     if (connection.transportMode !== 'http') return
+    onActiveSessionChange(state.conversationId)
     persistActiveSessionId(state.agent || connection.agent, state.conversationId)
-  }, [connection.agent, connection.transportMode, state.agent, state.conversationId])
+  }, [
+    connection.agent,
+    connection.transportMode,
+    onActiveSessionChange,
+    state.agent,
+    state.conversationId,
+  ])
 
   const isLg = useMediaQuery('(min-width: 1024px)')
   const isXl = useMediaQuery('(min-width: 1280px)')
@@ -1433,7 +1442,7 @@ export function App() {
   const [connection, setConnection] = useState<TideCodeConnectionConfig>(() =>
     loadInitialConnection(),
   )
-  const [initialSessionId] = useState<string | null>(() =>
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(() =>
     connection.transportMode === 'http'
       ? loadInitialActiveSessionId(connection.agent)
       : null,
@@ -1791,7 +1800,7 @@ export function App() {
       token={connection.token || undefined}
       agent={connection.agent}
       workdir={connection.workdir || undefined}
-      conversationId={connection.transportMode === 'http' ? initialSessionId : null}
+      conversationId={connection.transportMode === 'http' ? activeSessionId : null}
       surface={clientSurface}
       includeSubagents
       autoDiscoverAgent
@@ -1800,6 +1809,7 @@ export function App() {
         connection={connection}
         onSaveConnection={handleSaveConnection}
         onSignOut={handleSignOut}
+        onActiveSessionChange={setActiveSessionId}
         replayScenario={replayScenario}
         onChangeReplayScenario={setReplayScenario}
       />

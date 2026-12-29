@@ -75,7 +75,7 @@ export function TideRuntimeProvider({
   autoReload = true,
   children,
 }: TideRuntimeProviderProps) {
-  const [internalStore] = useState(
+  const [internalStore, setInternalStore] = useState(
     () =>
       externalStore ??
       new TideRuntimeStore({
@@ -92,7 +92,27 @@ export function TideRuntimeProvider({
       }),
   )
 
-  const activeStore = externalStore ?? internalStore
+  let resolvedInternalStore = internalStore
+  if (!externalStore && !(internalStore instanceof TideRuntimeStore)) {
+    const staleStore = internalStore as TideRuntimeStore
+    const prev = staleStore.getState()
+    staleStore.disconnect()
+    resolvedInternalStore = new TideRuntimeStore({
+      transport: transport ?? createHttpTideTransport({ baseUrl, token }),
+      agent: prev.agent || agent,
+      model: prev.model ?? model,
+      mode: prev.mode ?? mode,
+      workdir: prev.workdir ?? workdir,
+      surface,
+      conversationId: prev.conversationId ?? conversationId,
+      context,
+      includeSubagents,
+      clientTools,
+    })
+    setInternalStore(resolvedInternalStore)
+  }
+
+  const activeStore = externalStore ?? resolvedInternalStore
   const mountedConfigRef = useRef({ baseUrl, token, transport, agent })
 
   useEffect(() => {
@@ -134,9 +154,21 @@ export function TideRuntimeProvider({
     }
   }, [activeStore, autoDiscoverAgent])
 
+  const prevConversationPropRef = useRef(conversationId)
   useEffect(() => {
-    if (autoReload && conversationId) {
-      void activeStore.reload(conversationId)
+    const propChanged = prevConversationPropRef.current !== conversationId
+    prevConversationPropRef.current = conversationId
+    const storeConvId = activeStore.getState().conversationId
+    const targetId = propChanged
+      ? conversationId
+      : (storeConvId ?? conversationId)
+    if (
+      autoReload &&
+      targetId &&
+      ((propChanged && conversationId !== storeConvId) ||
+        activeStore.getState().timeline.length === 0)
+    ) {
+      void activeStore.reload(targetId)
     }
     return () => {
       if (!externalStore) activeStore.disconnect()

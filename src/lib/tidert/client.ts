@@ -497,6 +497,11 @@ export function createHttpTideTransport(
         await checkJson(res)
         return
       }
+      const contentType = res.headers.get('content-type') ?? ''
+      if (contentType.includes('application/json')) {
+        await checkJson(res)
+        return
+      }
       await consumeTideSSEStream(res.body, onEnvelope, signal)
     },
 
@@ -542,6 +547,11 @@ export function createHttpTideTransport(
         signal,
       )
       if (!res.ok || !res.body) {
+        await checkJson(res)
+        return
+      }
+      const contentType = res.headers.get('content-type') ?? ''
+      if (contentType.includes('application/json')) {
         await checkJson(res)
         return
       }
@@ -634,6 +644,11 @@ export function createHttpTideTransport(
         signal,
       )
       if (!res.ok || !res.body) {
+        await checkJson(res)
+        return
+      }
+      const contentType = res.headers.get('content-type') ?? ''
+      if (contentType.includes('application/json')) {
         await checkJson(res)
         return
       }
@@ -1676,7 +1691,13 @@ export class TideRuntimeStore {
             if (!generated) return
             this.clearTitleSync()
             if (this.state.conversationId === conversationId) {
-              this.setState(applyConversationMetadata(this.state, conv))
+              this.setState({
+                ...this.state,
+                title: generated,
+                conversations: this.state.conversations.map((item) =>
+                  item.id === conversationId ? { ...item, title: generated } : item,
+                ),
+              })
             } else {
               this.setState({
                 ...this.state,
@@ -1965,27 +1986,56 @@ export class TideRuntimeStore {
     return false
   }
 
-  private async reconcilePrematureStreamClose(
+  private async reconcileAfterStreamEnd(
+    conversationId: string | null,
     abortedByClient: boolean,
     parentSignal?: AbortSignal,
   ): Promise<void> {
-    if (abortedByClient || this.state.status !== 'running') return
-    const activeId = this.state.conversationId
-    if (!activeId || !this.transport.getConversation) {
-      this.setState(settleInterruptedTurn(this.state))
+    if (abortedByClient || !conversationId) return
+    if (!this.transport.getConversation) {
+      if (this.state.status === 'running') {
+        this.setState(settleInterruptedTurn(this.state))
+      }
       return
     }
+
     try {
-      const conv = await this.transport.getConversation(activeId, parentSignal)
-      this.markDaemonConnectionHealthy()
-      if (conv.status === 'running') {
-        await this.follow(activeId, 'settled')
-      } else {
-        await this.reload(activeId)
+      for (let chain = 0; chain < 4; chain += 1) {
+        if (parentSignal?.aborted || this.state.conversationId !== conversationId) {
+          return
+        }
+        const conv = await this.transport.getConversation(conversationId, parentSignal)
+        if (parentSignal?.aborted || this.state.conversationId !== conversationId) {
+          return
+        }
+        this.markDaemonConnectionHealthy()
+
+        if (conv.status === 'running') {
+          this.setState(applyConversationMetadata(this.state, conv))
+          await this.follow(conversationId, 'settled')
+          continue
+        }
+
+        if (typeof conv.last_seq === 'number' && conv.last_seq > this.state.lastSeq) {
+          if (this.state.lastSeq > 0) {
+            await this.follow(conversationId, 'now')
+          } else {
+            await this.reload(conversationId)
+            return
+          }
+        }
+
+        if (!parentSignal?.aborted && this.state.conversationId === conversationId) {
+          this.setState(applyConversationMetadata(this.state, conv))
+          if (!conv.title?.trim()) {
+            this.scheduleTitleSync(conversationId)
+          }
+        }
+        return
       }
     } catch (err) {
       if (isTransientNetworkError(err)) {
-        const recovered = await this.recoverActiveTurnStream(activeId, parentSignal)
+        const recovered = await this.recoverActiveTurnStream(conversationId, parentSignal)
         if (recovered || parentSignal?.aborted) return
       }
       if (!parentSignal?.aborted && this.state.status === 'running') {
@@ -2132,7 +2182,8 @@ export class TideRuntimeStore {
           } finally {
             if (this.streamAbort === turnController) this.streamAbort = null
           }
-          await this.reconcilePrematureStreamClose(
+          await this.reconcileAfterStreamEnd(
+            this.state.conversationId,
             turnController.signal.aborted,
             turnController.signal,
           )
@@ -2175,7 +2226,8 @@ export class TideRuntimeStore {
           } finally {
             if (this.streamAbort === turnController) this.streamAbort = null
           }
-          await this.reconcilePrematureStreamClose(
+          await this.reconcileAfterStreamEnd(
+            this.state.conversationId,
             turnController.signal.aborted,
             turnController.signal,
           )
@@ -2201,16 +2253,8 @@ export class TideRuntimeStore {
 
       if (this.state.conversationId) {
         const activeId = this.state.conversationId
-        if (this.transport.getConversation) {
-          void this.transport
-            .getConversation(activeId)
-            .then((conv) => {
-              this.setState(applyConversationMetadata(this.state, conv))
-              if (!conv.title?.trim()) {
-                this.scheduleTitleSync(activeId)
-              }
-            })
-            .catch(() => {})
+        if (!wasRunning && !this.streamAbort) {
+          await this.reconcileAfterStreamEnd(activeId, false, turnController?.signal)
         }
         void this.refreshContext(activeId)
       }
@@ -2575,19 +2619,12 @@ export class TideRuntimeStore {
       } finally {
         if (this.streamAbort === controller) this.streamAbort = null
       }
-      await this.reconcilePrematureStreamClose(
+      await this.reconcileAfterStreamEnd(
+        conversationId,
         controller.signal.aborted,
         controller.signal,
       )
       if (!controller.signal.aborted) {
-        if (this.transport.getConversation) {
-          void this.transport
-            .getConversation(conversationId)
-            .then((conv) => {
-              this.setState(applyConversationMetadata(this.state, conv))
-            })
-            .catch(() => {})
-        }
         void this.refreshContext(conversationId)
         void this.loadConversations()
       }
@@ -2909,6 +2946,31 @@ export class TideRuntimeStore {
     if (next !== this.state) {
       this.setState(next)
     }
+
+    const raw = envelope.event as unknown as Record<string, unknown>
+    const convId = typeof raw.conversation === 'string' ? raw.conversation : undefined
+    const parentId = typeof raw.parent === 'string' ? raw.parent : undefined
+    if (
+      convId &&
+      !parentId &&
+      !convId.startsWith('sub_') &&
+      convId === this.state.conversationId &&
+      !this.streamAbort &&
+      !this.reloadAbort
+    ) {
+      const ev = envelope.event
+      if (ev.type === 'turn.started' || ev.type === 'approval.resolved') {
+        void this.follow(convId, 'settled')
+      } else if (
+        (ev.type === 'turn.ended' ||
+          ev.type === 'error' ||
+          (ev.type === 'approval.requested' && ev.kind !== 'mode_switch')) &&
+        (this.state.status === 'running' ||
+          (typeof ev.seq === 'number' && ev.seq > this.state.lastSeq))
+      ) {
+        void this.reload(convId)
+      }
+    }
   }
 
   private stopGlobalEventWatcher() {
@@ -2973,7 +3035,8 @@ export class TideRuntimeStore {
                   void this.loadConversations(this.lastConversationsQuery)
                   if (
                     this.state.conversationId &&
-                    this.state.status !== 'running'
+                    !this.streamAbort &&
+                    !this.reloadAbort
                   ) {
                     void this.reload(this.state.conversationId)
                   }
@@ -3003,9 +3066,7 @@ export class TideRuntimeStore {
 
     this.globalPollTimer = setInterval(() => {
       const hasBackgroundActive = this.state.conversations.some(
-        (item) =>
-          item.id !== this.state.conversationId &&
-          (item.status === 'running' || item.status === 'waiting_approval'),
+        (item) => item.id !== this.state.conversationId && item.status === 'running',
       )
       if (hasBackgroundActive) {
         void this.loadConversations()
@@ -3053,13 +3114,23 @@ export class TideRuntimeStore {
         const prev = existingById.get(item.id)
         const title = item.title && item.title.trim() ? item.title : (prev?.title ?? item.title)
         const isCurrentActive = item.id === this.state.conversationId
-        const status = isCurrentActive
-          ? this.state.status === 'running'
-            ? ('running' as const)
-            : this.state.status === 'waiting_approval'
-              ? ('waiting_approval' as const)
-              : (item.status ?? prev?.status ?? ('idle' as const))
-          : (item.status ?? prev?.status)
+        const hasLiveLocalStream = Boolean(this.streamAbort)
+        const status =
+          isCurrentActive && hasLiveLocalStream
+            ? this.state.status === 'running'
+              ? ('running' as const)
+              : this.state.status === 'waiting_approval'
+                ? ('waiting_approval' as const)
+                : (item.status ?? prev?.status ?? ('idle' as const))
+            : (item.status ?? prev?.status)
+
+        if (isCurrentActive && !this.streamAbort && !this.reloadAbort && item.status) {
+          if (item.status === 'running' && this.state.status !== 'running') {
+            void this.follow(item.id, 'settled')
+          } else if (item.status !== 'running' && this.state.status === 'running') {
+            void this.reload(item.id)
+          }
+        }
 
         if (!isCurrentActive && prev?.status === 'running' && status !== 'running') {
           if (!nextUnread[item.id]) {
