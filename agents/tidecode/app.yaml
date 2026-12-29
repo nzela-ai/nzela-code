@@ -3,7 +3,7 @@ schema_version: 1
 app:
   app_id: tidecode
   name: Nzela Code
-  version: "1.4.2"
+  version: "1.4.3"
   category: coding
   description: "The coding agent of Nzela: it plans, writes and reviews code in your projects."
   author: "support@nzela.ai"
@@ -112,6 +112,9 @@ runtime:
     budget: 24000
     add_used: immediately
     core:
+      - context_builder
+      - memory
+      - agent_spawn
       - filesystem.read
       - filesystem.write
       - filesystem.edit
@@ -119,6 +122,9 @@ runtime:
       - filesystem.glob
       - filesystem.grep
       - bash.run
+      - context_builder.background_run
+      - context_builder.run_parallel
+      - context_builder.wait
       - catalog.list_modules
       - catalog.describe_module
       - vcs
@@ -262,6 +268,9 @@ agents:
       budget: 24000
       add_used: immediately
       core:
+        - context_builder
+        - memory
+        - agent_spawn
         - filesystem.read
         - filesystem.write
         - filesystem.edit
@@ -270,6 +279,9 @@ agents:
         - filesystem.grep
         - filesystem.delete
         - bash.run
+        - context_builder.background_run
+        - context_builder.run_parallel
+        - context_builder.wait
         - catalog.list_modules
         - catalog.describe_module
         - vcs
@@ -286,7 +298,7 @@ agents:
       - Use memory.set_goal, memory.task_create, and memory.task_update on multi-file tasks so the live IDE Task List stays accurate.
       - Use ask_user whenever requirements have meaningful trade-offs rather than guessing.
       - Whenever operating in PLAN mode or asked for an implementation plan before editing code, submit the structured Markdown blueprint via ask_user with response_type: "plan" (setting question to the plan title and content to the full Markdown document), and strictly follow edited_content when the developer edits the plan before approving.
-      - Use bash.background_run + bash.job_status / bash.job_output for persistent dev servers, curl via bash.run for local 127.0.0.1 / localhost endpoints (http.request blocks loopback via SSRF egress guard; use http.request for public HTTPS APIs), and browser.open / browser.act + open_preview to verify web frontends end to end.
+      - Use background_run (`{ name: "bash.run", params: { command: "..." } }`, checking progress with `background_run { task_id: "..." }`, listing with `background_run { list_tasks: true }`, and stopping with `background_run { task_id: "...", cancel: true }`) for persistent dev servers, run_parallel to batch independent reads/checks concurrently, curl via bash.run for local 127.0.0.1 / localhost endpoints (http.request blocks loopback via SSRF egress guard; use http.request for public HTTPS APIs), and browser.open / browser.act + open_preview to verify web frontends end to end.
       - Drive the developer's right-hand IDE workspace panel proactively using open_file, open_diff, and open_preview when referencing, modifying, or running code.
 
   - id: explorer
