@@ -5,13 +5,16 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
   Eye,
   FileText,
   GitFork,
+  Loader2,
   MessageSquare,
+  Minimize2,
   Pencil,
   Pin,
   RefreshCw,
@@ -230,40 +233,102 @@ function formatCompactionTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }
 
-function buildActionStepFromCompaction(
-  item: Extract<AgentItem, { kind: 'compaction' }>,
-  locale?: string,
-): Extract<AgentWorkStepItem, { kind: 'action' }> {
+function TideCompactionCard({
+  item,
+  fallbackSummary,
+  locale,
+}: {
+  item: Extract<AgentItem, { kind: 'compaction' }>
+  fallbackSummary?: string
+  locale?: string
+}) {
+  const [open, setOpen] = useState(false)
   const isFr = locale?.startsWith('fr') ?? false
-  const sMs = Date.parse(item.at)
-  const eMs = item.endedAt ? Date.parse(item.endedAt) : Number.NaN
-  const durationSec =
-    Number.isFinite(sMs) && Number.isFinite(eMs) && eMs >= sMs
-      ? (eMs - sMs) / 1000
-      : undefined
+  const isRunning = item.status === 'running'
+  const summaryText = (item.summary ?? fallbackSummary ?? '').trim()
 
-  let detail: string | undefined
-  if (item.status === 'running') {
+  let metricsLabel = ''
+  if (isRunning) {
     if (item.tokensBefore && item.tokensBefore > 0) {
-      detail = `${formatCompactionTokens(item.tokensBefore)} tok`
+      metricsLabel = `${formatCompactionTokens(item.tokensBefore)} tok`
     }
+  } else if (
+    item.tokensBefore &&
+    item.tokensBefore > 0 &&
+    item.tokensAfter &&
+    item.tokensAfter > 0
+  ) {
+    metricsLabel = `${formatCompactionTokens(item.tokensBefore)} -> ${formatCompactionTokens(item.tokensAfter)} tok`
   } else if (item.tokensFreed && item.tokensFreed > 0) {
-    detail = `-${formatCompactionTokens(item.tokensFreed)} tok`
+    metricsLabel = `-${formatCompactionTokens(item.tokensFreed)} tok`
   } else if (item.tokensAfter && item.tokensAfter > 0) {
-    detail = `→ ${formatCompactionTokens(item.tokensAfter)} tok`
+    metricsLabel = `-> ${formatCompactionTokens(item.tokensAfter)} tok`
   }
 
-  return {
-    kind: 'action',
-    id: item.id,
-    category: 'compaction',
-    verb: isFr ? 'Contexte compacté' : 'Context compacted',
-    runningVerb: isFr ? 'Compactage du contexte…' : 'Compacting context…',
-    target: '',
-    detail,
-    status: item.status,
-    durationSec,
-  }
+  return (
+    <div
+      data-slot="compaction-card"
+      className="my-1 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5"
+    >
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          {isRunning ? (
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-info" aria-hidden />
+          ) : (
+            <Minimize2 className="size-3.5 shrink-0 text-info" aria-hidden />
+          )}
+          <span className="font-medium text-foreground">
+            {isRunning
+              ? isFr
+                ? 'Compactage et résumé du contexte…'
+                : 'Compacting & summarizing context…'
+              : isFr
+                ? 'Contexte compacté'
+                : 'Context compacted'}
+          </span>
+          {metricsLabel ? (
+            <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+              {metricsLabel}
+            </span>
+          ) : null}
+          {!isRunning && item.tokensFreed && item.tokensFreed > 0 && item.tokensBefore && item.tokensAfter ? (
+            <Badge variant="secondary" size="sm">
+              {`-${formatCompactionTokens(item.tokensFreed)} tok`}
+            </Badge>
+          ) : null}
+        </div>
+
+        {!isRunning && summaryText ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => setOpen((prev) => !prev)}
+            aria-expanded={open}
+          >
+            <span>
+              {open
+                ? isFr
+                  ? 'Masquer le résumé'
+                  : 'Hide summary'
+                : isFr
+                  ? 'Voir le résumé'
+                  : 'View summary'}
+            </span>
+            <ChevronDown
+              className={`size-3.5 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+              aria-hidden
+            />
+          </Button>
+        ) : null}
+      </div>
+
+      {!isRunning && open && summaryText ? (
+        <div className="mt-2.5 max-h-72 overflow-y-auto rounded-lg border border-border/50 bg-background/60 px-3.5 py-2.5 text-xs">
+          <Markdown content={summaryText} size="compact" />
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 type GroupedAgentCluster =
@@ -299,19 +364,11 @@ function groupLoopTraceClusters(
   while (i < items.length) {
     const current = items[i]!
 
-    if (current.kind === 'tool_call' || current.kind === 'compaction') {
-      const firstCall =
-        current.kind === 'tool_call' ? getGroupableCall(current.callId) : null
-      if (firstCall || current.kind === 'compaction') {
-        const workCalls: TideToolCallRecord[] = firstCall ? [firstCall] : []
-        const steps: AgentWorkStepItem[] = [
-          firstCall
-            ? buildActionStepFromCall(firstCall, locale)
-            : buildActionStepFromCompaction(
-                current as Extract<AgentItem, { kind: 'compaction' }>,
-                locale,
-              ),
-        ]
+    if (current.kind === 'tool_call') {
+      const firstCall = getGroupableCall(current.callId)
+      if (firstCall) {
+        const workCalls: TideToolCallRecord[] = [firstCall]
+        const steps: AgentWorkStepItem[] = [buildActionStepFromCall(firstCall, locale)]
         let reasoningCount = 0
         let j = i + 1
 
@@ -327,17 +384,11 @@ function groupLoopTraceClusters(
             }
             break
           }
-          if (next.kind === 'compaction') {
-            steps.push(buildActionStepFromCompaction(next, locale))
-            j += 1
-            continue
-          }
           if (next.kind === 'reasoning') {
             const block = state.reasoningBlocks[next.reasoningId]
             const after = items[j + 1]
             const nextIsGroupable =
-              (after?.kind === 'tool_call' && getGroupableCall(after.callId) !== null) ||
-              after?.kind === 'compaction'
+              after?.kind === 'tool_call' && getGroupableCall(after.callId) !== null
             if (nextIsGroupable && block && block.text.trim()) {
               reasoningCount += 1
               steps.push({
@@ -725,7 +776,17 @@ export function TideAgentTurnItem({
     }
 
     case 'compaction':
-      return <AgentActionRow step={buildActionStepFromCompaction(item, locale)} />
+      return (
+        <TideCompactionCard
+          item={item}
+          fallbackSummary={
+            item.cutoffSeq && item.cutoffSeq === state.contextWindow?.cutoff_seq
+              ? state.contextWindow?.summary
+              : undefined
+          }
+          locale={locale}
+        />
+      )
 
     case 'approval': {
       const approval = state.approvals[item.approvalId]
@@ -1040,12 +1101,9 @@ export function TideAgentTurnItems({
   const hasExecutionLoop = useMemo(
     () =>
       visibleItems.some(
-        (entry) =>
-          entry.kind === 'tool_call' ||
-          entry.kind === 'subagent' ||
-          (isTurnRunning && entry.kind === 'compaction'),
+        (entry) => entry.kind === 'tool_call' || entry.kind === 'subagent',
       ),
-    [isTurnRunning, visibleItems],
+    [visibleItems],
   )
 
   const preToolStreamSig = useMemo(() => {
@@ -1101,18 +1159,14 @@ export function TideAgentTurnItems({
       !hasExecutionLoop &&
       isTurnRunning &&
       !hasPendingForegroundApproval &&
-      (isCompactingLive ||
-        (visibleItems.length > 0 &&
-          (state.discoveryActive || state.activeTurnHasTodos || stalledAfterOpening)))
+      visibleItems.length > 0 &&
+      (state.discoveryActive || state.activeTurnHasTodos || stalledAfterOpening)
 
     if (!hasExecutionLoop && !showPreToolWorking) return null
 
     const firstWorkIdx = hasExecutionLoop
       ? visibleItems.findIndex(
-          (entry) =>
-            entry.kind === 'tool_call' ||
-            entry.kind === 'subagent' ||
-            entry.kind === 'compaction',
+          (entry) => entry.kind === 'tool_call' || entry.kind === 'subagent',
         )
       : visibleItems.length
 
@@ -1156,12 +1210,14 @@ export function TideAgentTurnItems({
       if (finalAssistantItem && i === lastAssistantAfterWorkIdx) {
         continue
       }
-      if (
-        finalAssistantItem &&
-        i > lastAssistantAfterWorkIdx &&
-        entry.kind === 'compaction'
-      ) {
-        trailingItems.push(entry)
+      if (entry.kind === 'compaction') {
+        if (i < firstWorkIdx) {
+          leadingItems.push(entry)
+        } else if (finalAssistantItem && i > lastAssistantAfterWorkIdx) {
+          trailingItems.push(entry)
+        } else {
+          foregroundItems.push(entry)
+        }
         continue
       }
 

@@ -1522,8 +1522,37 @@ export function hydrateTideStateFromParts(
     }
   }
 
+  const prevCompactionByCutoff = new Map<
+    number,
+    Extract<TideTimelineItem, { kind: 'compaction' }>
+  >()
+  for (const prevEntry of next.timeline) {
+    if (
+      prevEntry.kind === 'compaction' &&
+      prevEntry.status === 'completed' &&
+      typeof prevEntry.cutoffSeq === 'number' &&
+      prevEntry.cutoffSeq > 0
+    ) {
+      prevCompactionByCutoff.set(prevEntry.cutoffSeq, prevEntry)
+    }
+  }
+  const activeCutoffSeq =
+    typeof next.contextWindow?.cutoff_seq === 'number' &&
+    next.contextWindow.cutoff_seq > 0 &&
+    (next.contextWindow.compactions ?? 0) > 0
+      ? next.contextWindow.cutoff_seq
+      : 0
+  let lastCutoffTimelineLen = 0
+  let lastCutoffIso: string | undefined
+
   for (const msg of messages) {
     const at = msg.created_at ?? new Date().toISOString()
+    const rawMsgSeq =
+      typeof msg.seq === 'number' && msg.seq > 0
+        ? msg.seq
+        : /^\d+$/.test(msg.id)
+          ? Number.parseInt(msg.id, 10)
+          : undefined
     const msgMs = Date.parse(at)
     if (Number.isFinite(msgMs) && msgMs > syntheticClockMs) {
       syntheticClockMs = msgMs
@@ -1588,6 +1617,10 @@ export function hydrateTideStateFromParts(
       })
       activeHydratedUserIdx = timeline.length - 1
       activeTurnMaxMs = Number.isFinite(msgMs) ? msgMs : 0
+      if (activeCutoffSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCutoffSeq) {
+        lastCutoffTimelineLen = timeline.length
+        lastCutoffIso = at
+      }
       continue
     }
 
@@ -1845,9 +1878,41 @@ export function hydrateTideStateFromParts(
         from: msg.from,
       })
     }
+    if (activeCutoffSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCutoffSeq) {
+      lastCutoffTimelineLen = timeline.length
+      lastCutoffIso = at
+    }
   }
   if (next.status !== 'running') {
     flushHydratedUserTurnEnd()
+  }
+
+  if (
+    activeCutoffSeq > 0 &&
+    !timeline.some(
+      (entry) => entry.kind === 'compaction' && entry.cutoffSeq === activeCutoffSeq,
+    )
+  ) {
+    const savedCompaction = prevCompactionByCutoff.get(activeCutoffSeq)
+    const spliceAt = Math.min(Math.max(0, lastCutoffTimelineLen), timeline.length)
+    const anchorIso =
+      savedCompaction?.at ??
+      lastCutoffIso ??
+      timeline[spliceAt]?.at ??
+      new Date(syntheticClockMs).toISOString()
+    timeline.splice(spliceAt, 0, {
+      id: savedCompaction?.id ?? `compaction-cutoff-${String(activeCutoffSeq)}`,
+      kind: 'compaction',
+      status: 'completed',
+      at: anchorIso,
+      endedAt: savedCompaction?.endedAt ?? anchorIso,
+      cutoffSeq: activeCutoffSeq,
+      tokensBefore: savedCompaction?.tokensBefore,
+      tokensAfter: savedCompaction?.tokensAfter,
+      tokensFreed: savedCompaction?.tokensFreed,
+      strategy: savedCompaction?.strategy ?? 'summarize',
+      summary: next.contextWindow?.summary ?? savedCompaction?.summary,
+    })
   }
 
   for (const preview of Object.values(next.previews)) {
@@ -2836,6 +2901,15 @@ function reduceTideEnvelopeInner(
     case 'context.compacted': {
       if (isSubagentEvent) return nextBase
       const prevWindow = state.contextWindow
+      if (!event.cutoff_seq || event.cutoff_seq <= 0) {
+        return {
+          ...nextBase,
+          timeline: nextBase.timeline.filter(
+            (entry) => !(entry.kind === 'compaction' && entry.status === 'running'),
+          ),
+          contextWindow: prevWindow ? { ...prevWindow, compacting: false } : prevWindow,
+        }
+      }
       const used = event.used_tokens ?? prevWindow?.used_tokens ?? 0
       const max = prevWindow?.max_tokens
       const limit = prevWindow?.limit
@@ -2849,17 +2923,21 @@ function reduceTideEnvelopeInner(
         runningIdx >= 0
           ? nextBase.timeline.map((entry, idx) => {
               if (idx !== runningIdx || entry.kind !== 'compaction') return entry
+              const resolvedBefore = entry.tokensBefore ?? event.tokens_before
               const computedFreed =
                 event.tokens_freed ??
-                (entry.tokensBefore && used > 0 && entry.tokensBefore > used
-                  ? entry.tokensBefore - used
+                (resolvedBefore && used > 0 && resolvedBefore > used
+                  ? resolvedBefore - used
                   : undefined)
               return {
                 ...entry,
                 status: 'completed' as const,
                 endedAt: event.at,
+                cutoffSeq: event.cutoff_seq,
+                tokensBefore: resolvedBefore,
                 tokensAfter: used > 0 ? used : entry.tokensAfter,
                 tokensFreed: computedFreed,
+                summary: event.summary ?? entry.summary,
               }
             })
           : [
@@ -2870,8 +2948,11 @@ function reduceTideEnvelopeInner(
                 status: 'completed' as const,
                 at: event.at,
                 endedAt: event.at,
+                cutoffSeq: event.cutoff_seq,
+                tokensBefore: event.tokens_before,
                 tokensAfter: used > 0 ? used : undefined,
                 tokensFreed: event.tokens_freed,
+                summary: event.summary,
               },
             ]
 
@@ -2893,6 +2974,8 @@ function reduceTideEnvelopeInner(
               : prevWindow?.ratio,
           compactions: (prevWindow?.compactions ?? 0) + 1,
           compacting: false,
+          cutoff_seq: event.cutoff_seq,
+          summary: event.summary ?? prevWindow?.summary,
         },
       }
     }

@@ -162,6 +162,8 @@ export type TideContextWindow = {
   window_known?: boolean
   compactions: number
   compacting?: boolean
+  cutoff_seq?: number
+  summary?: string
   breakdown?: TideContextBreakdown | null
 }
 
@@ -175,6 +177,8 @@ export type TideContextInspectResponse = {
   compact_at?: number
   window_known?: boolean
   compactions: number
+  cutoff_seq?: number
+  summary?: string
   breakdown: TideContextBreakdown | null
 }
 
@@ -571,6 +575,8 @@ export type TideContextCompactedEvent = TideEventBase & {
   cutoff_seq: number
   used_tokens?: number
   tokens_freed?: number
+  tokens_before?: number
+  summary?: string
 }
 
 export type TideConversationUpdatedEvent = TideEventBase & {
@@ -1014,10 +1020,12 @@ export type TideTimelineItem =
       status: 'running' | 'completed' | 'cancelled'
       at: string
       endedAt?: string
+      cutoffSeq?: number
       tokensBefore?: number
       tokensAfter?: number
       tokensFreed?: number
       strategy?: string
+      summary?: string
     }
   | {
       id: string

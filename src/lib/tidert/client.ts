@@ -2830,6 +2830,8 @@ export class TideRuntimeStore {
               window_known: windowKnown,
               compactions: res.compactions ?? prev?.compactions ?? 0,
               compacting: prev?.compacting,
+              cutoff_seq: res.cutoff_seq ?? prev?.cutoff_seq,
+              summary: res.summary ?? prev?.summary,
               breakdown: res.breakdown ?? prev?.breakdown ?? null,
             },
           })
@@ -2889,6 +2891,8 @@ export class TideRuntimeStore {
         nextState = applyConversationMetadata(nextState, conv)
       }
       const afterUsed = nextState.contextWindow?.used_tokens
+      const afterCutoff = nextState.contextWindow?.cutoff_seq
+      const afterSummary = nextState.contextWindow?.summary
       const computedFreed =
         tokensBefore && afterUsed && tokensBefore > afterUsed
           ? tokensBefore - afterUsed
@@ -2906,8 +2910,10 @@ export class TideRuntimeStore {
                 ...entry,
                 status: 'completed',
                 endedAt: endedIso,
+                cutoffSeq: afterCutoff ?? entry.cutoffSeq,
                 tokensAfter: afterUsed,
                 tokensFreed: computedFreed,
+                summary: afterSummary ?? entry.summary,
               }
             : entry,
         ),
