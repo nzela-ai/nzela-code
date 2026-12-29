@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   Ban,
   Check,
-  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -235,17 +234,13 @@ function formatCompactionTokens(n: number): string {
 
 function TideCompactionCard({
   item,
-  fallbackSummary,
   locale,
 }: {
   item: Extract<AgentItem, { kind: 'compaction' }>
-  fallbackSummary?: string
   locale?: string
 }) {
-  const [open, setOpen] = useState(false)
   const isFr = locale?.startsWith('fr') ?? false
   const isRunning = item.status === 'running'
-  const summaryText = (item.summary ?? fallbackSummary ?? '').trim()
 
   let metricsLabel = ''
   if (isRunning) {
@@ -268,64 +263,33 @@ function TideCompactionCard({
   return (
     <div
       data-slot="compaction-card"
-      className="my-1 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5"
+      className="my-1 flex items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2"
     >
-      <div className="flex items-center justify-between gap-2.5">
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          {isRunning ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-info" aria-hidden />
-          ) : (
-            <Minimize2 className="size-3.5 shrink-0 text-info" aria-hidden />
-          )}
-          <span className="font-medium text-foreground">
-            {isRunning
-              ? isFr
-                ? 'Compactage et résumé du contexte…'
-                : 'Compacting & summarizing context…'
-              : isFr
-                ? 'Contexte compacté'
-                : 'Context compacted'}
+      <div className="flex min-w-0 items-center gap-2 text-xs">
+        {isRunning ? (
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-info" aria-hidden />
+        ) : (
+          <Minimize2 className="size-3.5 shrink-0 text-info" aria-hidden />
+        )}
+        <span className="font-medium text-foreground">
+          {isRunning
+            ? isFr
+              ? 'Compactage du contexte…'
+              : 'Compacting context…'
+            : isFr
+              ? 'Contexte compacté'
+              : 'Context compacted'}
+        </span>
+        {metricsLabel ? (
+          <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+            {metricsLabel}
           </span>
-          {metricsLabel ? (
-            <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
-              {metricsLabel}
-            </span>
-          ) : null}
-          {!isRunning && item.tokensFreed && item.tokensFreed > 0 && item.tokensBefore && item.tokensAfter ? (
-            <Badge variant="secondary" size="sm">
-              {`-${formatCompactionTokens(item.tokensFreed)} tok`}
-            </Badge>
-          ) : null}
-        </div>
-
-        {!isRunning && summaryText ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => setOpen((prev) => !prev)}
-            aria-expanded={open}
-          >
-            <span>
-              {open
-                ? isFr
-                  ? 'Masquer le résumé'
-                  : 'Hide summary'
-                : isFr
-                  ? 'Voir le résumé'
-                  : 'View summary'}
-            </span>
-            <ChevronDown
-              className={`size-3.5 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
-              aria-hidden
-            />
-          </Button>
         ) : null}
       </div>
-
-      {!isRunning && open && summaryText ? (
-        <div className="mt-2.5 max-h-72 overflow-y-auto rounded-lg border border-border/50 bg-background/60 px-3.5 py-2.5 text-xs">
-          <Markdown content={summaryText} size="compact" />
-        </div>
+      {!isRunning && item.tokensFreed && item.tokensFreed > 0 && item.tokensBefore && item.tokensAfter ? (
+        <Badge variant="secondary" size="sm">
+          {`-${formatCompactionTokens(item.tokensFreed)} tok`}
+        </Badge>
       ) : null}
     </div>
   )
@@ -776,17 +740,7 @@ export function TideAgentTurnItem({
     }
 
     case 'compaction':
-      return (
-        <TideCompactionCard
-          item={item}
-          fallbackSummary={
-            item.cutoffSeq && item.cutoffSeq === state.contextWindow?.cutoff_seq
-              ? state.contextWindow?.summary
-              : undefined
-          }
-          locale={locale}
-        />
-      )
+      return <TideCompactionCard item={item} locale={locale} />
 
     case 'approval': {
       const approval = state.approvals[item.approvalId]

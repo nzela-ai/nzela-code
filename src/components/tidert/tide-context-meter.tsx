@@ -490,20 +490,6 @@ export function TideContextMeter({
           </p>
         )}
 
-        {cw?.summary ? (
-          <details className="group border-t border-border/60 pt-2 text-xs">
-            <summary className="flex cursor-pointer list-none items-center justify-between text-[11px] font-medium text-muted-foreground hover:text-foreground">
-              <span>
-                {isFr ? 'Voir le résumé de compaction actif' : 'View active compaction summary'}
-              </span>
-              <span className="text-[10px] text-muted-foreground/70 group-open:rotate-180">▾</span>
-            </summary>
-            <div className="mt-1.5 max-h-48 overflow-y-auto rounded-md border border-border/50 bg-muted/30 p-2 text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-              {cw.summary}
-            </div>
-          </details>
-        ) : null}
-
         {(showCompactButton && state.conversationId) || (cw && cw.compactions > 0) ? (
           <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
