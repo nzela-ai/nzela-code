@@ -163,6 +163,8 @@ export type TideContextWindow = {
   compactions: number
   compacting?: boolean
   cutoff_seq?: number
+  compacted_at_seq?: number
+  compacted_at?: string
   summary?: string
   breakdown?: TideContextBreakdown | null
 }
@@ -178,6 +180,8 @@ export type TideContextInspectResponse = {
   window_known?: boolean
   compactions: number
   cutoff_seq?: number
+  compacted_at_seq?: number
+  compacted_at?: string
   summary?: string
   breakdown: TideContextBreakdown | null
 }

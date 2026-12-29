@@ -1536,18 +1536,19 @@ export function hydrateTideStateFromParts(
     }
   }
 
+  const prevCompactions: Array<Extract<TideTimelineItem, { kind: 'compaction' }>> = []
   const prevCompactionByCutoff = new Map<
     number,
     Extract<TideTimelineItem, { kind: 'compaction' }>
   >()
-  for (const prevEntry of next.timeline) {
-    if (
-      prevEntry.kind === 'compaction' &&
-      prevEntry.status === 'completed' &&
-      typeof prevEntry.cutoffSeq === 'number' &&
-      prevEntry.cutoffSeq > 0
-    ) {
-      prevCompactionByCutoff.set(prevEntry.cutoffSeq, prevEntry)
+  if (baseState.conversationId && baseState.conversationId === next.conversationId) {
+    for (const prevEntry of baseState.timeline) {
+      if (prevEntry.kind === 'compaction' && prevEntry.status === 'completed') {
+        prevCompactions.push(prevEntry)
+        if (typeof prevEntry.cutoffSeq === 'number' && prevEntry.cutoffSeq > 0) {
+          prevCompactionByCutoff.set(prevEntry.cutoffSeq, prevEntry)
+        }
+      }
     }
   }
   const activeCutoffSeq =
@@ -1556,6 +1557,11 @@ export function hydrateTideStateFromParts(
     (next.contextWindow.compactions ?? 0) > 0
       ? next.contextWindow.cutoff_seq
       : 0
+  const activeCompactedSeq =
+    typeof next.contextWindow?.compacted_at_seq === 'number' &&
+    next.contextWindow.compacted_at_seq > 0
+      ? next.contextWindow.compacted_at_seq
+      : activeCutoffSeq
   let lastCutoffTimelineLen = 0
   let lastCutoffIso: string | undefined
 
@@ -1631,7 +1637,7 @@ export function hydrateTideStateFromParts(
       })
       activeHydratedUserIdx = timeline.length - 1
       activeTurnMaxMs = Number.isFinite(msgMs) ? msgMs : 0
-      if (activeCutoffSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCutoffSeq) {
+      if (activeCompactedSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCompactedSeq) {
         lastCutoffTimelineLen = timeline.length
         lastCutoffIso = at
       }
@@ -1721,7 +1727,12 @@ export function hydrateTideStateFromParts(
           if (!toolCalls[part.id]) toolOrder.push(part.id)
           toolCalls[part.id] = callRecord
           if (!callRecord.isInternalDiscovery) {
-            timeline.push({ id: `tool-${part.id}`, kind: 'tool_call', callId: part.id, at })
+            timeline.push({
+              id: `tool-${part.id}`,
+              kind: 'tool_call',
+              callId: part.id,
+              at: startIso,
+            })
             for (const preview of Object.values(next.previews)) {
               if (
                 !preview?.id ||
@@ -1800,7 +1811,7 @@ export function hydrateTideStateFromParts(
               id: `approval-${part.id}`,
               kind: 'approval',
               approvalId: part.id,
-              at,
+              at: reqAt,
             })
           } else if (
             record.tool === 'open_preview' ||
@@ -1892,13 +1903,67 @@ export function hydrateTideStateFromParts(
         from: msg.from,
       })
     }
-    if (activeCutoffSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCutoffSeq) {
+    if (activeCompactedSeq > 0 && rawMsgSeq !== undefined && rawMsgSeq <= activeCompactedSeq) {
       lastCutoffTimelineLen = timeline.length
       lastCutoffIso = at
     }
   }
   if (next.status !== 'running') {
     flushHydratedUserTurnEnd()
+  }
+
+  const timelineEntryTimestampMs = (entry: TideTimelineItem): number | null => {
+    let iso: string | undefined = entry.at
+    if (entry.kind === 'tool_call') {
+      const tc = toolCalls[entry.callId]
+      iso = tc?.startedAt ?? entry.at
+    } else if (entry.kind === 'approval') {
+      const ap = approvals[entry.approvalId]
+      iso = ap?.requestedAt ?? entry.at
+    }
+    if (!iso) return null
+    const parsed = Date.parse(iso)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  }
+
+  const insertCompactionChronologically = (
+    compactionEntry: Extract<TideTimelineItem, { kind: 'compaction' }>,
+    fallbackIndex: number,
+  ) => {
+    const targetMs = Date.parse(compactionEntry.endedAt ?? compactionEntry.at)
+    if (Number.isFinite(targetMs) && targetMs > 0) {
+      let insertAt = -1
+      for (let i = 0; i < timeline.length; i += 1) {
+        const entryMs = timelineEntryTimestampMs(timeline[i]!)
+        if (entryMs !== null) {
+          if (entryMs <= targetMs) {
+            insertAt = i + 1
+          } else if (insertAt !== -1) {
+            break
+          }
+        }
+      }
+      if (insertAt !== -1) {
+        timeline.splice(Math.min(insertAt, timeline.length), 0, compactionEntry)
+        return
+      }
+    }
+    const clamped = Math.min(Math.max(0, fallbackIndex), timeline.length)
+    timeline.splice(clamped, 0, compactionEntry)
+  }
+
+  for (const prevComp of prevCompactions) {
+    const dup = timeline.some(
+      (entry) =>
+        entry.kind === 'compaction' &&
+        (entry.id === prevComp.id ||
+          (typeof prevComp.cutoffSeq === 'number' &&
+            prevComp.cutoffSeq > 0 &&
+            entry.cutoffSeq === prevComp.cutoffSeq)),
+    )
+    if (!dup) {
+      insertCompactionChronologically(prevComp, lastCutoffTimelineLen)
+    }
   }
 
   if (
@@ -1910,23 +1975,28 @@ export function hydrateTideStateFromParts(
     const savedCompaction = prevCompactionByCutoff.get(activeCutoffSeq)
     const spliceAt = Math.min(Math.max(0, lastCutoffTimelineLen), timeline.length)
     const anchorIso =
+      next.contextWindow?.compacted_at ??
       savedCompaction?.at ??
       lastCutoffIso ??
       timeline[spliceAt]?.at ??
       new Date(syntheticClockMs).toISOString()
-    timeline.splice(spliceAt, 0, {
-      id: savedCompaction?.id ?? `compaction-cutoff-${String(activeCutoffSeq)}`,
-      kind: 'compaction',
-      status: 'completed',
-      at: anchorIso,
-      endedAt: savedCompaction?.endedAt ?? anchorIso,
-      cutoffSeq: activeCutoffSeq,
-      tokensBefore: savedCompaction?.tokensBefore,
-      tokensAfter: savedCompaction?.tokensAfter,
-      tokensFreed: savedCompaction?.tokensFreed,
-      strategy: savedCompaction?.strategy ?? 'summarize',
-      summary: next.contextWindow?.summary ?? savedCompaction?.summary,
-    })
+    insertCompactionChronologically(
+      {
+        id: savedCompaction?.id ?? `compaction-cutoff-${String(activeCutoffSeq)}`,
+        kind: 'compaction',
+        status: 'completed',
+        at: anchorIso,
+        endedAt:
+          next.contextWindow?.compacted_at ?? savedCompaction?.endedAt ?? anchorIso,
+        cutoffSeq: activeCutoffSeq,
+        tokensBefore: savedCompaction?.tokensBefore,
+        tokensAfter: savedCompaction?.tokensAfter,
+        tokensFreed: savedCompaction?.tokensFreed,
+        strategy: savedCompaction?.strategy ?? 'summarize',
+        summary: next.contextWindow?.summary ?? savedCompaction?.summary,
+      },
+      spliceAt,
+    )
   }
 
   for (const preview of Object.values(next.previews)) {

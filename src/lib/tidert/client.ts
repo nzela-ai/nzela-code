@@ -445,20 +445,46 @@ export function createHttpTideTransport(
     },
 
     async listRichMessages(conversationId, signal) {
-      const res = await fetchWithControlTimeout(
-        `${baseUrl}/conversations/${encodeURIComponent(conversationId)}/messages?include=parts`,
-        {
-          method: 'GET',
-          headers: resolveHeaders(),
-          signal,
-        },
-        20_000,
-      )
-      return checkJson<{
-        data: TideRichMessage[]
-        status?: TideConversationWireStatus
-        last_seq?: number
-      }>(res)
+      const allData: TideRichMessage[] = []
+      let status: TideConversationWireStatus | undefined
+      let lastSeq: number | undefined
+      let cursor: string | undefined
+      for (let pageIdx = 0; pageIdx < 100; pageIdx += 1) {
+        const afterParam = cursor ? `&after=${encodeURIComponent(cursor)}` : ''
+        const res = await fetchWithControlTimeout(
+          `${baseUrl}/conversations/${encodeURIComponent(conversationId)}/messages?include=parts&limit=100${afterParam}`,
+          {
+            method: 'GET',
+            headers: resolveHeaders(),
+            signal,
+          },
+          20_000,
+        )
+        const page = await checkJson<{
+          data: TideRichMessage[]
+          next_cursor?: string | null
+          status?: TideConversationWireStatus
+          last_seq?: number
+        }>(res)
+        if (Array.isArray(page.data) && page.data.length > 0) {
+          allData.push(...page.data)
+        }
+        if (page.status !== undefined) status = page.status
+        if (typeof page.last_seq === 'number') lastSeq = page.last_seq
+        const nextCursor =
+          typeof page.next_cursor === 'string' && page.next_cursor.trim()
+            ? page.next_cursor.trim()
+            : undefined
+        if (!nextCursor || nextCursor === cursor || !page.data || page.data.length === 0) {
+          break
+        }
+        cursor = nextCursor
+      }
+      return {
+        data: allData,
+        status,
+        last_seq: lastSeq,
+      }
     },
 
     async createConversation(input, signal) {

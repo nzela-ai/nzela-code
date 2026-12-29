@@ -920,6 +920,44 @@ function isSubstantiveFinalResponseStream(content: string): boolean {
   return false
 }
 
+const IDLE_GAP_PAUSE_MS = 180_000
+
+function mergeSpanRanges(intervals: Array<[number, number]>): Array<[number, number]> {
+  if (intervals.length === 0) return []
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0])
+  const out: Array<[number, number]> = []
+  let [curStart, curEnd] = sorted[0]!
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [s, e] = sorted[i]!
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e
+    } else {
+      out.push([curStart, curEnd])
+      curStart = s
+      curEnd = e
+    }
+  }
+  out.push([curStart, curEnd])
+  return out
+}
+
+function collectIdleGapPauses(
+  startMs: number,
+  activeSpans: Array<[number, number]>,
+): Array<[number, number]> {
+  if (activeSpans.length === 0) return []
+  const merged = mergeSpanRanges(activeSpans)
+  const gaps: Array<[number, number]> = []
+  let cursor = startMs
+  for (const [s, e] of merged) {
+    if (s > cursor && s - cursor > IDLE_GAP_PAUSE_MS) {
+      gaps.push([cursor, s])
+    }
+    if (e > cursor) cursor = e
+  }
+  return gaps
+}
+
 export function computeTurnLiveTiming(
   visibleItems: readonly AgentItem[],
   state: TideRuntimeState,
@@ -929,31 +967,68 @@ export function computeTurnLiveTiming(
   if (!isTurnRunning) return {}
 
   let earliestItemMs: number | null = null
+  let latestItemMs: number | null = null
   let earliestPendingMs: number | null = null
+  const activeSpans: Array<[number, number]> = []
   const pauseIntervals: Array<[number, number]> = []
 
   const trackMs = (ms: number | null) => {
     if (ms === null) return
     if (earliestItemMs === null || ms < earliestItemMs) earliestItemMs = ms
+    if (latestItemMs === null || ms > latestItemMs) latestItemMs = ms
+  }
+
+  const pushSpan = (sMs: number | null, eMs: number | null) => {
+    if (sMs === null) return
+    const end = eMs !== null && eMs >= sMs ? eMs : sMs
+    activeSpans.push([sMs, end])
   }
 
   for (const entry of visibleItems) {
-    trackMs(parseIsoMs(entry.at))
+    const entryMs = parseIsoMs(entry.at)
+    trackMs(entryMs)
     if (entry.kind === 'tool_call') {
       const call = state.toolCalls[entry.callId]
-      if (call) trackMs(parseIsoMs(call.executedAt ?? call.startedAt))
+      if (call) {
+        const sMs = parseIsoMs(call.executedAt ?? call.startedAt) ?? entryMs
+        const eMs =
+          parseIsoMs(call.endedAt) ??
+          (sMs !== null && typeof call.durationMs === 'number' ? sMs + call.durationMs : null)
+        trackMs(sMs)
+        trackMs(eMs)
+        pushSpan(sMs, eMs)
+      }
     } else if (entry.kind === 'subagent') {
       const sub = state.subagents[entry.runId]
-      if (sub) trackMs(parseIsoMs(sub.startedAt))
+      if (sub) {
+        const sMs = parseIsoMs(sub.startedAt) ?? entryMs
+        const eMs =
+          parseIsoMs(sub.endedAt) ??
+          (sMs !== null && sub.durationMs > 0 ? sMs + sub.durationMs : null)
+        trackMs(sMs)
+        trackMs(eMs)
+        pushSpan(sMs, eMs)
+      }
     } else if (entry.kind === 'reasoning') {
       const block = state.reasoningBlocks[entry.reasoningId]
-      trackMs(parseIsoMs(block?.startedAt))
+      const sMs = parseIsoMs(block?.startedAt) ?? entryMs
+      const eMs = parseIsoMs(block?.endedAt)
+      trackMs(sMs)
+      trackMs(eMs)
+      pushSpan(sMs, eMs)
+    } else if (entry.kind === 'compaction') {
+      const sMs = entryMs
+      const eMs = parseIsoMs(entry.endedAt)
+      trackMs(eMs)
+      pushSpan(sMs, eMs)
     } else if (entry.kind === 'approval') {
       const ap = state.approvals[entry.approvalId]
       if (!ap || ap.kind === 'client_tool' || ap.kind === 'mode_switch') continue
-      const reqMs = parseIsoMs(ap.requestedAt)
+      const reqMs = parseIsoMs(ap.requestedAt) ?? entryMs
       const resMs = parseIsoMs(ap.resolvedAt)
       trackMs(reqMs)
+      trackMs(resMs)
+      pushSpan(reqMs, resMs)
       if (ap.status === 'pending' && reqMs !== null) {
         if (earliestPendingMs === null || reqMs < earliestPendingMs) {
           earliestPendingMs = reqMs
@@ -961,15 +1036,19 @@ export function computeTurnLiveTiming(
       } else if (reqMs !== null && resMs !== null && resMs > reqMs) {
         pauseIntervals.push([reqMs, resMs])
       }
+    } else {
+      pushSpan(entryMs, entryMs)
     }
   }
 
   const startMs = parseIsoMs(turnStartedAt) ?? earliestItemMs
   if (startMs === null) return {}
 
+  const allPauses = [...pauseIntervals, ...collectIdleGapPauses(startMs, activeSpans)]
+
   if (earliestPendingMs !== null && earliestPendingMs >= startMs) {
     const clamped: Array<[number, number]> = []
-    for (const [pStart, pEnd] of pauseIntervals) {
+    for (const [pStart, pEnd] of allPauses) {
       const cs = Math.max(startMs, pStart)
       const ce = Math.min(earliestPendingMs, pEnd)
       if (ce > cs) clamped.push([cs, ce])
@@ -981,7 +1060,7 @@ export function computeTurnLiveTiming(
   }
 
   const clamped: Array<[number, number]> = []
-  for (const [pStart, pEnd] of pauseIntervals) {
+  for (const [pStart, pEnd] of allPauses) {
     const cs = Math.max(startMs, pStart)
     if (pEnd > cs) clamped.push([cs, pEnd])
   }
@@ -1001,6 +1080,7 @@ export function computeTurnActiveDurationSec(
   let earliestItemMs: number | null = null
   let latestItemMs: number | null = null
   const workIntervals: Array<[number, number]> = []
+  const activeSpans: Array<[number, number]> = []
   const pauseIntervals: Array<[number, number]> = []
 
   const trackMs = (ms: number | null) => {
@@ -1009,54 +1089,70 @@ export function computeTurnActiveDurationSec(
     if (latestItemMs === null || ms > latestItemMs) latestItemMs = ms
   }
 
+  const pushSpan = (sMs: number | null, eMs: number | null) => {
+    if (sMs === null) return
+    const end = eMs !== null && eMs >= sMs ? eMs : sMs
+    activeSpans.push([sMs, end])
+  }
+
   for (const entry of visibleItems) {
-    trackMs(parseIsoMs(entry.at))
+    const entryMs = parseIsoMs(entry.at)
+    trackMs(entryMs)
     if (entry.kind === 'tool_call') {
       const call = state.toolCalls[entry.callId]
       if (!call) continue
-      const sMs = parseIsoMs(call.executedAt ?? call.startedAt)
+      const sMs = parseIsoMs(call.executedAt ?? call.startedAt) ?? entryMs
       const eMs =
         parseIsoMs(call.endedAt) ??
         (sMs !== null && typeof call.durationMs === 'number' ? sMs + call.durationMs : null)
       trackMs(sMs)
       trackMs(eMs)
+      pushSpan(sMs, eMs)
       if (sMs !== null && eMs !== null && eMs >= sMs) {
         workIntervals.push([sMs, eMs])
       }
     } else if (entry.kind === 'subagent') {
       const sub = state.subagents[entry.runId]
       if (!sub) continue
-      const sMs = parseIsoMs(sub.startedAt)
+      const sMs = parseIsoMs(sub.startedAt) ?? entryMs
       const eMs =
         parseIsoMs(sub.endedAt) ??
         (sMs !== null && sub.durationMs > 0 ? sMs + sub.durationMs : null)
       trackMs(sMs)
       trackMs(eMs)
+      pushSpan(sMs, eMs)
       if (sMs !== null && eMs !== null && eMs >= sMs) {
         workIntervals.push([sMs, eMs])
       }
     } else if (entry.kind === 'compaction') {
-      const sMs = parseIsoMs(entry.at)
+      const sMs = entryMs
       const eMs = parseIsoMs(entry.endedAt)
       trackMs(sMs)
       trackMs(eMs)
+      pushSpan(sMs, eMs)
       if (sMs !== null && eMs !== null && eMs >= sMs) {
         workIntervals.push([sMs, eMs])
       }
     } else if (entry.kind === 'reasoning') {
       const block = state.reasoningBlocks[entry.reasoningId]
-      trackMs(parseIsoMs(block?.startedAt))
-      trackMs(parseIsoMs(block?.endedAt))
+      const sMs = parseIsoMs(block?.startedAt) ?? entryMs
+      const eMs = parseIsoMs(block?.endedAt)
+      trackMs(sMs)
+      trackMs(eMs)
+      pushSpan(sMs, eMs)
     } else if (entry.kind === 'approval') {
       const ap = state.approvals[entry.approvalId]
       if (!ap || ap.kind === 'client_tool' || ap.kind === 'mode_switch') continue
-      const reqMs = parseIsoMs(ap.requestedAt)
+      const reqMs = parseIsoMs(ap.requestedAt) ?? entryMs
       const resMs = parseIsoMs(ap.resolvedAt)
       trackMs(reqMs)
       trackMs(resMs)
+      pushSpan(reqMs, resMs)
       if (reqMs !== null && resMs !== null && resMs > reqMs) {
         pauseIntervals.push([reqMs, resMs])
       }
+    } else {
+      pushSpan(entryMs, entryMs)
     }
   }
 
@@ -1064,8 +1160,9 @@ export function computeTurnActiveDurationSec(
   const endMs = parseIsoMs(turnEndedAt) ?? latestItemMs
 
   if (startMs !== null && endMs !== null && endMs > startMs) {
+    const allPauses = [...pauseIntervals, ...collectIdleGapPauses(startMs, activeSpans)]
     const clampedPauses: Array<[number, number]> = []
-    for (const [pStart, pEnd] of pauseIntervals) {
+    for (const [pStart, pEnd] of allPauses) {
       const cs = Math.max(startMs, pStart)
       const ce = Math.min(endMs, pEnd)
       if (ce > cs) clampedPauses.push([cs, ce])
@@ -1262,212 +1359,277 @@ export function TideAgentTurnItems({
         ? trailingCandidate
         : null
 
-    const leadingItems: AgentItem[] = []
-    const loopItems: AgentItem[] = []
-    const foregroundItems: AgentItem[] = []
-    const trailingItems: AgentItem[] = []
-    const generativeOutputs: Array<{ id: string; output: string }> = []
+    type RawBlock =
+      | { kind: 'item'; item: AgentItem; isFinalResponse?: boolean }
+      | {
+          kind: 'raw_epoch'
+          id: string
+          loopItems: AgentItem[]
+          generativeOutputs: Array<{ id: string; output: string }>
+          epochStartedAt?: string
+          epochEndedAt?: string
+        }
+
+    const rawBlocks: RawBlock[] = []
+    let currentLoopItems: AgentItem[] = []
+    let currentGenerative: Array<{ id: string; output: string }> = []
+    let currentEpochStartIso: string | undefined = turnStartedAt
+    let seenAnyWorkOrMilestone = false
+
+    const flushEpoch = (epochEndIso?: string) => {
+      if (currentLoopItems.length === 0) return
+      const firstId = currentLoopItems[0]?.id ?? String(rawBlocks.length)
+      rawBlocks.push({
+        kind: 'raw_epoch',
+        id: `turn-epoch-${firstId}`,
+        loopItems: currentLoopItems,
+        generativeOutputs: currentGenerative,
+        epochStartedAt: currentEpochStartIso,
+        epochEndedAt: epochEndIso,
+      })
+      currentLoopItems = []
+      currentGenerative = []
+      currentEpochStartIso = undefined
+    }
 
     for (let i = 0; i < visibleItems.length; i += 1) {
       const entry = visibleItems[i]!
       if (i < firstWorkIdx && entry.kind === 'assistant_message') {
-        leadingItems.push(entry)
+        rawBlocks.push({ kind: 'item', item: entry })
         continue
       }
       if (finalAssistantItem && i === lastAssistantAfterWorkIdx) {
+        flushEpoch(entry.at)
+        rawBlocks.push({ kind: 'item', item: finalAssistantItem, isFinalResponse: true })
         continue
       }
       if (entry.kind === 'compaction') {
-        if (i < firstWorkIdx) {
-          leadingItems.push(entry)
-        } else if (finalAssistantItem && i > lastAssistantAfterWorkIdx) {
-          trailingItems.push(entry)
-        } else {
-          foregroundItems.push(entry)
-        }
+        flushEpoch(entry.at)
+        rawBlocks.push({ kind: 'item', item: entry })
+        currentEpochStartIso = entry.endedAt ?? entry.at
+        seenAnyWorkOrMilestone = true
         continue
       }
-
       if (entry.kind === 'preview') {
-        if (i < firstWorkIdx) {
-          leadingItems.push(entry)
-        } else if (finalAssistantItem && i > lastAssistantAfterWorkIdx) {
-          trailingItems.push(entry)
-        } else {
-          foregroundItems.push(entry)
-        }
+        flushEpoch(entry.at)
+        rawBlocks.push({ kind: 'item', item: entry })
+        currentEpochStartIso = entry.at
+        seenAnyWorkOrMilestone = true
         continue
       }
-
       if (entry.kind === 'retry' || entry.kind === 'error' || entry.kind === 'interrupted') {
-        foregroundItems.push(entry)
+        flushEpoch(entry.at)
+        rawBlocks.push({ kind: 'item', item: entry })
+        currentEpochStartIso = entry.at
         continue
       }
-
       if (entry.kind === 'approval') {
         const ap = state.approvals[entry.approvalId]
         if (!ap || ap.kind === 'client_tool' || ap.kind === 'mode_switch') {
           continue
         }
-        if (isPlanApproval(ap) || ap.kind === 'question') {
-          if (i < firstWorkIdx && ap.status !== 'pending') {
-            leadingItems.push(entry)
-          } else {
-            foregroundItems.push(entry)
-          }
+        if (isPlanApproval(ap) || ap.kind === 'question' || ap.status === 'pending') {
+          flushEpoch(ap.requestedAt ?? entry.at)
+          rawBlocks.push({ kind: 'item', item: entry })
+          currentEpochStartIso = ap.resolvedAt ?? ap.requestedAt ?? entry.at
+          seenAnyWorkOrMilestone = true
           continue
         }
-        if (ap.status === 'pending') {
-          foregroundItems.push(entry)
-        } else {
-          loopItems.push(entry)
+        if (currentLoopItems.length === 0 && !currentEpochStartIso) {
+          currentEpochStartIso = ap.requestedAt ?? entry.at
         }
+        currentLoopItems.push(entry)
+        seenAnyWorkOrMilestone = true
         continue
       }
 
       if (entry.kind === 'tool_call') {
         const call = state.toolCalls[entry.callId]
         if (call?.output && hasStructuredGenerativeOutput(call.output)) {
-          generativeOutputs.push({ id: call.id, output: call.output })
+          currentGenerative.push({ id: call.id, output: call.output })
         }
+        if (currentLoopItems.length === 0 && !currentEpochStartIso) {
+          currentEpochStartIso = call?.executedAt ?? call?.startedAt ?? entry.at
+        }
+      } else if (currentLoopItems.length === 0 && !currentEpochStartIso) {
+        currentEpochStartIso = entry.at
       }
 
-      loopItems.push(entry)
+      currentLoopItems.push(entry)
+      seenAnyWorkOrMilestone = true
     }
 
-    const turnCalls: TideToolCallRecord[] = []
-    const fileMutationCalls: TideToolCallRecord[] = []
-    const nonEditCalls: TideToolCallRecord[] = []
-    let reasoningCount = 0
-    let subagentCount = 0
-    let hasToolError = false
-    let hasRunningInsideLoop = false
-    let activeLabel = ''
-    let lastWorkLabel = ''
+    flushEpoch(isTurnRunning ? undefined : turnEndedAt)
 
-    for (const entry of loopItems) {
-      if (entry.kind === 'tool_call') {
-        const call = state.toolCalls[entry.callId]
-        if (!call) continue
-        turnCalls.push(call)
-        if (call.status === 'errored') hasToolError = true
-        const desc = describeToolAction(call, locale)
-        const liveCallLabel = resolveCallLiveLabel(call, locale)
-        lastWorkLabel = liveCallLabel
-        if (call.status === 'running') {
-          hasRunningInsideLoop = true
-          activeLabel = liveCallLabel
-        }
-        if (desc.isFileMutation && call.status === 'completed') {
-          fileMutationCalls.push(call)
-        } else {
-          nonEditCalls.push(call)
-        }
-      } else if (entry.kind === 'subagent') {
-        subagentCount += 1
-        const sub = state.subagents[entry.runId]
-        if (sub) {
-          const subLabel = `${sub.agent}: ${sub.task}`
-          lastWorkLabel = subLabel
-          if (sub.status === 'running' || sub.status === 'queued') {
-            hasRunningInsideLoop = true
-            activeLabel = subLabel
-          }
-          if (sub.status === 'failed') hasToolError = true
-        }
-      } else if (entry.kind === 'reasoning') {
-        reasoningCount += 1
-        const block = state.reasoningBlocks[entry.reasoningId]
-        if (block?.streaming) {
-          hasRunningInsideLoop = true
-          if (!activeLabel && !lastWorkLabel) {
-            activeLabel = isFr ? 'Réflexion en cours…' : 'Thinking…'
-          }
-        }
-      } else if (entry.kind === 'compaction') {
-        if (entry.status === 'running') {
-          hasRunningInsideLoop = true
-          activeLabel = isFr ? 'Compactage du contexte…' : 'Compacting context…'
-        }
-      }
-    }
+    const lastRawBlock = rawBlocks.at(-1)
+    const lastMilestoneIsRunningCompaction =
+      lastRawBlock?.kind === 'item' &&
+      lastRawBlock.item.kind === 'compaction' &&
+      lastRawBlock.item.status === 'running'
 
-    if (isWritingFinalResponse) {
-      hasRunningInsideLoop = true
-      activeLabel = isFr ? 'Rédaction en cours…' : 'Writing response…'
-    }
-
-    if (isCompactingLive) {
-      hasRunningInsideLoop = true
-      activeLabel = isFr ? 'Compactage du contexte…' : 'Compacting context…'
-    }
-
-    const files = buildDiffEntriesFromCalls(fileMutationCalls, locale, state.changedFiles)
-    const stepCount = hasExecutionLoop
-      ? turnCalls.length + subagentCount || loopItems.length
-      : 0
-    const activitySummary =
-      turnCalls.length > 0 || reasoningCount > 0
-        ? summarizeWorkGroup(
-            nonEditCalls.length > 0 ? nonEditCalls : turnCalls,
-            reasoningCount,
-            locale,
-          )
-        : undefined
-    const clusters = groupLoopTraceClusters(loopItems, state, locale)
-    const rollupRunning = Boolean(
+    if (
       isTurnRunning &&
-        (showPreToolWorking ||
-          hasRunningInsideLoop ||
-          isWritingFinalResponse ||
-          (!finalAssistantItem && !hasPendingForegroundApproval)),
-    )
-    const resolvedActiveLabel =
-      activeLabel ||
-      lastWorkLabel ||
-      (rollupRunning
-        ? state.discoveryActive
-          ? isFr
-            ? 'Recherche d’outils…'
-            : 'Discovering tools…'
-          : isFr
-            ? 'Réflexion en cours…'
-            : 'Thinking…'
-        : undefined)
-
-    const durationSec = computeTurnActiveDurationSec(
-      visibleItems,
-      state,
-      turnStartedAt,
-      turnEndedAt,
-      rollupRunning,
-    )
-    const { liveOriginMs, liveFrozenSec } = computeTurnLiveTiming(
-      visibleItems,
-      state,
-      turnStartedAt,
-      rollupRunning,
-    )
-
-    return {
-      leadingItems,
-      loopItems,
-      showRollup: loopItems.length > 0 || showPreToolWorking,
-      clusters,
-      foregroundItems,
-      trailingItems,
-      generativeOutputs,
-      finalAssistantItem,
-      files,
-      stepCount,
-      durationSec,
-      liveOriginMs,
-      liveFrozenSec,
-      activitySummary,
-      activeLabel: resolvedActiveLabel,
-      hasToolError,
-      rollupRunning,
+      !hasPendingForegroundApproval &&
+      !finalAssistantItem &&
+      !lastMilestoneIsRunningCompaction &&
+      lastRawBlock?.kind !== 'raw_epoch' &&
+      (showPreToolWorking || seenAnyWorkOrMilestone)
+    ) {
+      rawBlocks.push({
+        kind: 'raw_epoch',
+        id: `turn-epoch-live-${String(rawBlocks.length)}`,
+        loopItems: [],
+        generativeOutputs: [],
+        epochStartedAt: currentEpochStartIso ?? turnStartedAt,
+      })
     }
+
+    let lastEpochBlockIdx = -1
+    for (let i = rawBlocks.length - 1; i >= 0; i -= 1) {
+      if (rawBlocks[i]?.kind === 'raw_epoch') {
+        lastEpochBlockIdx = i
+        break
+      }
+    }
+
+    const blocks = rawBlocks.map((block, blockIdx) => {
+      if (block.kind === 'item') return block
+
+      const isActiveTailEpoch =
+        blockIdx === lastEpochBlockIdx &&
+        isTurnRunning &&
+        !hasPendingForegroundApproval &&
+        (!finalAssistantItem || isWritingFinalResponse)
+
+      const turnCalls: TideToolCallRecord[] = []
+      const fileMutationCalls: TideToolCallRecord[] = []
+      const nonEditCalls: TideToolCallRecord[] = []
+      let reasoningCount = 0
+      let subagentCount = 0
+      let hasToolError = false
+      let hasRunningInsideLoop = false
+      let activeLabel = ''
+      let lastWorkLabel = ''
+
+      for (const entry of block.loopItems) {
+        if (entry.kind === 'tool_call') {
+          const call = state.toolCalls[entry.callId]
+          if (!call) continue
+          turnCalls.push(call)
+          if (call.status === 'errored') hasToolError = true
+          const desc = describeToolAction(call, locale)
+          const liveCallLabel = resolveCallLiveLabel(call, locale)
+          lastWorkLabel = liveCallLabel
+          if (call.status === 'running') {
+            hasRunningInsideLoop = true
+            activeLabel = liveCallLabel
+          }
+          if (desc.isFileMutation && call.status === 'completed') {
+            fileMutationCalls.push(call)
+          } else {
+            nonEditCalls.push(call)
+          }
+        } else if (entry.kind === 'subagent') {
+          subagentCount += 1
+          const sub = state.subagents[entry.runId]
+          if (sub) {
+            const subLabel = `${sub.agent}: ${sub.task}`
+            lastWorkLabel = subLabel
+            if (sub.status === 'running' || sub.status === 'queued') {
+              hasRunningInsideLoop = true
+              activeLabel = subLabel
+            }
+            if (sub.status === 'failed') hasToolError = true
+          }
+        } else if (entry.kind === 'reasoning') {
+          reasoningCount += 1
+          const blockState = state.reasoningBlocks[entry.reasoningId]
+          if (blockState?.streaming) {
+            hasRunningInsideLoop = true
+            if (!activeLabel && !lastWorkLabel) {
+              activeLabel = isFr ? 'Réflexion en cours…' : 'Thinking…'
+            }
+          }
+        }
+      }
+
+      if (isActiveTailEpoch && isWritingFinalResponse) {
+        hasRunningInsideLoop = true
+        activeLabel = isFr ? 'Rédaction en cours…' : 'Writing response…'
+      }
+
+      if (isActiveTailEpoch && isCompactingLive) {
+        hasRunningInsideLoop = true
+        activeLabel = isFr ? 'Compactage du contexte…' : 'Compacting context…'
+      }
+
+      const rollupRunning = Boolean(
+        isActiveTailEpoch &&
+          (showPreToolWorking ||
+            hasRunningInsideLoop ||
+            isWritingFinalResponse ||
+            !finalAssistantItem),
+      )
+
+      const files = buildDiffEntriesFromCalls(fileMutationCalls, locale, state.changedFiles)
+      const stepCount =
+        turnCalls.length + subagentCount || block.loopItems.length
+      const activitySummary =
+        turnCalls.length > 0 || reasoningCount > 0
+          ? summarizeWorkGroup(
+              nonEditCalls.length > 0 ? nonEditCalls : turnCalls,
+              reasoningCount,
+              locale,
+            )
+          : undefined
+      const clusters = groupLoopTraceClusters(block.loopItems, state, locale)
+      const resolvedActiveLabel =
+        activeLabel ||
+        lastWorkLabel ||
+        (rollupRunning
+          ? state.discoveryActive
+            ? isFr
+              ? 'Recherche d’outils…'
+              : 'Discovering tools…'
+            : isFr
+              ? 'Réflexion en cours…'
+              : 'Thinking…'
+          : undefined)
+
+      const durationSec = computeTurnActiveDurationSec(
+        block.loopItems,
+        state,
+        block.epochStartedAt,
+        block.epochEndedAt,
+        rollupRunning,
+      )
+      const { liveOriginMs, liveFrozenSec } = computeTurnLiveTiming(
+        block.loopItems,
+        state,
+        block.epochStartedAt,
+        rollupRunning,
+      )
+
+      return {
+        kind: 'rollup' as const,
+        id: block.id,
+        showRollup: block.loopItems.length > 0 || rollupRunning,
+        clusters,
+        generativeOutputs: block.generativeOutputs,
+        files,
+        stepCount,
+        durationSec,
+        liveOriginMs,
+        liveFrozenSec,
+        activitySummary,
+        activeLabel: resolvedActiveLabel,
+        hasToolError,
+        rollupRunning,
+        isLastEpoch: blockIdx === lastEpochBlockIdx,
+      }
+    })
+
+    return { blocks }
   }, [
     hasExecutionLoop,
     isFr,
@@ -1514,195 +1676,163 @@ export function TideAgentTurnItems({
 
   return (
     <div className="flex flex-col gap-3">
-      {rollupData.leadingItems.map((entry) => (
-        <TideAgentTurnItem
-          key={entry.id}
-          item={entry}
-          state={state}
-          store={store}
-          locale={locale}
-          planApproveTargetMode={planApproveTargetMode}
-          onOpenPlan={onOpenPlan}
-          onOpenPreview={onOpenPreview}
-          onTopUp={onTopUp}
-          onApprove={onApprove}
-          onApproveAlways={onApproveAlways}
-          onDeny={onDeny}
-          onAnswerQuestion={onAnswerQuestion}
-          onSkipQuestion={onSkipQuestion}
-          onRetry={onRetry}
-        />
-      ))}
+      {rollupData.blocks.map((block) => {
+        if (block.kind === 'item') {
+          if (block.isFinalResponse) {
+            return (
+              <div
+                key={block.item.id}
+                data-slot="turn-final-response"
+                className="animate-in fade-in duration-200 motion-reduce:animate-none"
+              >
+                <TideAgentTurnItem
+                  item={block.item}
+                  state={state}
+                  store={store}
+                  locale={locale}
+                  showMessageActions={!isTurnRunning}
+                  planApproveTargetMode={planApproveTargetMode}
+                  onOpenPlan={onOpenPlan}
+                  onOpenPreview={onOpenPreview}
+                  onTopUp={onTopUp}
+                  onApprove={onApprove}
+                  onApproveAlways={onApproveAlways}
+                  onDeny={onDeny}
+                  onAnswerQuestion={onAnswerQuestion}
+                  onSkipQuestion={onSkipQuestion}
+                  onRetry={onRetry}
+                />
+              </div>
+            )
+          }
 
-      {rollupData.showRollup ? (
-        <AgentTurnRollup
-          key="turn-execution-rollup"
-          running={rollupData.rollupRunning}
-          hasError={rollupData.hasToolError}
-          interrupted={wasTurnInterrupted}
-          activeLabel={rollupData.activeLabel}
-          activitySummary={rollupData.activitySummary}
-          stepCount={rollupData.stepCount}
-          durationSec={rollupData.durationSec}
-          liveOriginMs={rollupData.liveOriginMs}
-          liveFrozenSec={rollupData.liveFrozenSec}
-          files={rollupData.files}
-          defaultOpen={false}
-          locale={locale}
-        >
-          {rollupData.clusters.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {rollupData.clusters.map((cluster) => {
-                if (cluster.kind === 'work_group') {
-                  const summary =
-                    cluster.calls.length > 0 || cluster.reasoningCount > 0
-                      ? summarizeWorkGroup(
-                          cluster.calls,
-                          cluster.reasoningCount,
-                          locale,
+          return (
+            <TideAgentTurnItem
+              key={block.item.id}
+              item={block.item}
+              state={state}
+              store={store}
+              locale={locale}
+              planApproveTargetMode={planApproveTargetMode}
+              onOpenPlan={onOpenPlan}
+              onOpenPreview={onOpenPreview}
+              onTopUp={onTopUp}
+              onApprove={onApprove}
+              onApproveAlways={onApproveAlways}
+              onDeny={onDeny}
+              onAnswerQuestion={onAnswerQuestion}
+              onSkipQuestion={onSkipQuestion}
+              onRetry={onRetry}
+            />
+          )
+        }
+
+        if (!block.showRollup) return null
+
+        return (
+          <div key={block.id} className="flex flex-col gap-3">
+            <AgentTurnRollup
+              running={block.rollupRunning}
+              hasError={block.hasToolError}
+              interrupted={block.isLastEpoch && wasTurnInterrupted}
+              activeLabel={block.activeLabel}
+              activitySummary={block.activitySummary}
+              stepCount={block.stepCount}
+              durationSec={block.durationSec}
+              liveOriginMs={block.liveOriginMs}
+              liveFrozenSec={block.liveFrozenSec}
+              files={block.files}
+              defaultOpen={false}
+              locale={locale}
+            >
+              {block.clusters.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  {block.clusters.map((cluster) => {
+                    if (cluster.kind === 'work_group') {
+                      const summary =
+                        cluster.calls.length > 0 || cluster.reasoningCount > 0
+                          ? summarizeWorkGroup(
+                              cluster.calls,
+                              cluster.reasoningCount,
+                              locale,
+                            )
+                          : isFr
+                            ? 'Contexte compacté'
+                            : 'Context compacted'
+                      return (
+                        <AgentWorkGroup
+                          key={cluster.id}
+                          summary={summary}
+                          steps={cluster.steps}
+                          locale={locale}
+                        />
+                      )
+                    }
+                    if (cluster.kind === 'diff_group') {
+                      const files = buildDiffEntriesFromCalls(
+                        cluster.calls,
+                        locale,
+                        state.changedFiles,
+                      )
+                      return (
+                        <AgentDiffGroup
+                          key={cluster.id}
+                          files={files}
+                          defaultOpenFiles={false}
+                          locale={locale}
+                        />
+                      )
+                    }
+                    if (cluster.item.kind === 'assistant_message') {
+                      return (
+                        <AgentIntermediateNote
+                          key={cluster.item.id}
+                          content={cluster.item.content}
+                          streaming={cluster.item.streaming}
+                          agentBadge={cluster.item.from?.agent}
+                        />
+                      )
+                    }
+                    if (cluster.item.kind === 'tool_call') {
+                      const call = state.toolCalls[cluster.item.callId]
+                      if (call) {
+                        return (
+                          <AgentActionRow
+                            key={cluster.item.id}
+                            step={buildActionStepFromCall(call, locale)}
+                          />
                         )
-                      : isFr
-                        ? 'Contexte compacté'
-                        : 'Context compacted'
-                  return (
-                    <AgentWorkGroup
-                      key={cluster.id}
-                      summary={summary}
-                      steps={cluster.steps}
-                      locale={locale}
-                    />
-                  )
-                }
-                if (cluster.kind === 'diff_group') {
-                  const files = buildDiffEntriesFromCalls(
-                    cluster.calls,
-                    locale,
-                    state.changedFiles,
-                  )
-                  return (
-                    <AgentDiffGroup
-                      key={cluster.id}
-                      files={files}
-                      defaultOpenFiles={false}
-                      locale={locale}
-                    />
-                  )
-                }
-                if (cluster.item.kind === 'assistant_message') {
-                  return (
-                    <AgentIntermediateNote
-                      key={cluster.item.id}
-                      content={cluster.item.content}
-                      streaming={cluster.item.streaming}
-                      agentBadge={cluster.item.from?.agent}
-                    />
-                  )
-                }
-                if (cluster.item.kind === 'tool_call') {
-                  const call = state.toolCalls[cluster.item.callId]
-                  if (call) {
+                      }
+                    }
                     return (
-                      <AgentActionRow
+                      <TideAgentTurnItem
                         key={cluster.item.id}
-                        step={buildActionStepFromCall(call, locale)}
+                        item={cluster.item}
+                        state={state}
+                        store={store}
+                        locale={locale}
+                        planApproveTargetMode={planApproveTargetMode}
+                        onOpenPlan={onOpenPlan}
+                        onOpenPreview={onOpenPreview}
+                        onTopUp={onTopUp}
+                        onApprove={onApprove}
+                        onApproveAlways={onApproveAlways}
+                        onDeny={onDeny}
+                        onAnswerQuestion={onAnswerQuestion}
+                        onSkipQuestion={onSkipQuestion}
+                        onRetry={onRetry}
                       />
                     )
-                  }
-                }
-                return (
-                  <TideAgentTurnItem
-                    key={cluster.item.id}
-                    item={cluster.item}
-                    state={state}
-                    store={store}
-                    locale={locale}
-                    planApproveTargetMode={planApproveTargetMode}
-                    onOpenPlan={onOpenPlan}
-                    onOpenPreview={onOpenPreview}
-                    onTopUp={onTopUp}
-                    onApprove={onApprove}
-                    onApproveAlways={onApproveAlways}
-                    onDeny={onDeny}
-                    onAnswerQuestion={onAnswerQuestion}
-                    onSkipQuestion={onSkipQuestion}
-                    onRetry={onRetry}
-                  />
-                )
-              })}
-            </div>
-          ) : undefined}
-        </AgentTurnRollup>
-      ) : null}
-
-      {rollupData.generativeOutputs.map((gen) => (
-        <TideToolOutput key={`gen-${gen.id}`} output={gen.output} />
-      ))}
-
-      {rollupData.foregroundItems.map((entry) => (
-        <TideAgentTurnItem
-          key={entry.id}
-          item={entry}
-          state={state}
-          store={store}
-          locale={locale}
-          planApproveTargetMode={planApproveTargetMode}
-          onOpenPlan={onOpenPlan}
-          onOpenPreview={onOpenPreview}
-          onTopUp={onTopUp}
-          onApprove={onApprove}
-          onApproveAlways={onApproveAlways}
-          onDeny={onDeny}
-          onAnswerQuestion={onAnswerQuestion}
-          onSkipQuestion={onSkipQuestion}
-          onRetry={onRetry}
-        />
-      ))}
-
-      {rollupData.finalAssistantItem ? (
-        <div
-          key={rollupData.finalAssistantItem.id}
-          data-slot="turn-final-response"
-          className="animate-in fade-in duration-200 motion-reduce:animate-none"
-        >
-          <TideAgentTurnItem
-            item={rollupData.finalAssistantItem}
-            state={state}
-            store={store}
-            locale={locale}
-            showMessageActions
-            planApproveTargetMode={planApproveTargetMode}
-            onOpenPlan={onOpenPlan}
-            onOpenPreview={onOpenPreview}
-            onTopUp={onTopUp}
-            onApprove={onApprove}
-            onApproveAlways={onApproveAlways}
-            onDeny={onDeny}
-            onAnswerQuestion={onAnswerQuestion}
-            onSkipQuestion={onSkipQuestion}
-            onRetry={onRetry}
-          />
-        </div>
-      ) : null}
-
-      {rollupData.trailingItems.map((entry) => (
-        <TideAgentTurnItem
-          key={entry.id}
-          item={entry}
-          state={state}
-          store={store}
-          locale={locale}
-          planApproveTargetMode={planApproveTargetMode}
-          onOpenPlan={onOpenPlan}
-          onOpenPreview={onOpenPreview}
-          onTopUp={onTopUp}
-          onApprove={onApprove}
-          onApproveAlways={onApproveAlways}
-          onDeny={onDeny}
-          onAnswerQuestion={onAnswerQuestion}
-          onSkipQuestion={onSkipQuestion}
-          onRetry={onRetry}
-        />
-      ))}
+                  })}
+                </div>
+              ) : undefined}
+            </AgentTurnRollup>
+            {block.generativeOutputs.map((gen) => (
+              <TideToolOutput key={`gen-${gen.id}`} output={gen.output} />
+            ))}
+          </div>
+        )
+      })}
     </div>
   )
 }
