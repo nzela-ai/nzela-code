@@ -2998,6 +2998,23 @@ function reduceTideEnvelopeInner(
       const denom = limit && limit > 0 ? limit : max
       const windowKnown = prevWindow?.window_known
 
+      const resolveCompactionMetrics = (fallbackBefore?: number) => {
+        let resolvedBefore = event.tokens_before ?? fallbackBefore
+        if (
+          used > 0 &&
+          typeof event.tokens_freed === 'number' &&
+          event.tokens_freed > 0 &&
+          (!resolvedBefore || resolvedBefore < used + event.tokens_freed)
+        ) {
+          resolvedBefore = used + event.tokens_freed
+        }
+        const computedFreed =
+          resolvedBefore && used > 0 && resolvedBefore > used
+            ? resolvedBefore - used
+            : event.tokens_freed
+        return { resolvedBefore, computedFreed }
+      }
+
       const runningIdx = nextBase.timeline.findLastIndex(
         (entry) => entry.kind === 'compaction' && entry.status === 'running',
       )
@@ -3005,12 +3022,9 @@ function reduceTideEnvelopeInner(
         runningIdx >= 0
           ? nextBase.timeline.map((entry, idx) => {
               if (idx !== runningIdx || entry.kind !== 'compaction') return entry
-              const resolvedBefore = entry.tokensBefore ?? event.tokens_before
-              const computedFreed =
-                event.tokens_freed ??
-                (resolvedBefore && used > 0 && resolvedBefore > used
-                  ? resolvedBefore - used
-                  : undefined)
+              const { resolvedBefore, computedFreed } = resolveCompactionMetrics(
+                entry.tokensBefore,
+              )
               return {
                 ...entry,
                 status: 'completed' as const,
@@ -3022,21 +3036,24 @@ function reduceTideEnvelopeInner(
                 summary: event.summary ?? entry.summary,
               }
             })
-          : [
-              ...nextBase.timeline,
-              {
-                id: `compaction-${String(event.seq)}`,
-                kind: 'compaction' as const,
-                status: 'completed' as const,
-                at: event.at,
-                endedAt: event.at,
-                cutoffSeq: event.cutoff_seq,
-                tokensBefore: event.tokens_before,
-                tokensAfter: used > 0 ? used : undefined,
-                tokensFreed: event.tokens_freed,
-                summary: event.summary,
-              },
-            ]
+          : (() => {
+              const { resolvedBefore, computedFreed } = resolveCompactionMetrics(undefined)
+              return [
+                ...nextBase.timeline,
+                {
+                  id: `compaction-${String(event.seq)}`,
+                  kind: 'compaction' as const,
+                  status: 'completed' as const,
+                  at: event.at,
+                  endedAt: event.at,
+                  cutoffSeq: event.cutoff_seq,
+                  tokensBefore: resolvedBefore,
+                  tokensAfter: used > 0 ? used : undefined,
+                  tokensFreed: computedFreed,
+                  summary: event.summary,
+                },
+              ]
+            })()
 
       return {
         ...nextBase,

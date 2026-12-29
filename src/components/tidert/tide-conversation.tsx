@@ -242,6 +242,13 @@ function TideCompactionCard({
   const isFr = locale?.startsWith('fr') ?? false
   const isRunning = item.status === 'running'
 
+  const effectiveFreed =
+    item.tokensBefore &&
+    item.tokensAfter &&
+    item.tokensBefore > item.tokensAfter
+      ? item.tokensBefore - item.tokensAfter
+      : item.tokensFreed
+
   let metricsLabel = ''
   if (isRunning) {
     if (item.tokensBefore && item.tokensBefore > 0) {
@@ -254,8 +261,8 @@ function TideCompactionCard({
     item.tokensAfter > 0
   ) {
     metricsLabel = `${formatCompactionTokens(item.tokensBefore)} -> ${formatCompactionTokens(item.tokensAfter)} tok`
-  } else if (item.tokensFreed && item.tokensFreed > 0) {
-    metricsLabel = `-${formatCompactionTokens(item.tokensFreed)} tok`
+  } else if (effectiveFreed && effectiveFreed > 0) {
+    metricsLabel = `-${formatCompactionTokens(effectiveFreed)} tok`
   } else if (item.tokensAfter && item.tokensAfter > 0) {
     metricsLabel = `-> ${formatCompactionTokens(item.tokensAfter)} tok`
   }
@@ -286,9 +293,9 @@ function TideCompactionCard({
           </span>
         ) : null}
       </div>
-      {!isRunning && item.tokensFreed && item.tokensFreed > 0 && item.tokensBefore && item.tokensAfter ? (
+      {!isRunning && effectiveFreed && effectiveFreed > 0 && item.tokensBefore && item.tokensAfter ? (
         <Badge variant="secondary" size="sm">
-          {`-${formatCompactionTokens(item.tokensFreed)} tok`}
+          {`-${formatCompactionTokens(effectiveFreed)} tok`}
         </Badge>
       ) : null}
     </div>
